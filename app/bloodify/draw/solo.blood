@@ -120,6 +120,11 @@ pub fn State.for_solo(mut s: State, to_solo: std.sync.Channel<ToSolo>, mut nth: 
     if !s.solo.on && !s.solo.now { return }
     let mine: Vec<Order> = []
     let theirs: Vec<Order> = []
+    if s.solo.taken {
+        s.solo.taken = false
+        if !s.solo.now { mine.push(.Stop) }
+        s.solo.now = true
+    }
     for o in std.mem.replace(mut s.orders, []) {
         match o {
             .Play { uri, .. } => {

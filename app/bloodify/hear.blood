@@ -143,6 +143,13 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.looks.rev += 1
             s.looks.at = s.looks.all.find_index({ x => x.id == was }) ?? 0
         }
+        .SoloDevice(device) => {
+            s.solo.device = device
+            // Spotify doesn't tell of a Jam of ours while its device is away: after a new start it is looked for once more.
+            if s.jam.now is .None && !s.jam.busy && !s.solo.device.is_empty() { s.asks.push(.Jam(.Look)) }
+            s.jam_go()
+        }
+        .Jam { now, trouble, answer } => s.jam_news(now, trouble, answer, mut cmds)
         .Pretend => {
             let p = pretend_state()
             s.lib = p.lib
@@ -247,6 +254,7 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
             s.say("Paused: the headphones are gone", .Plain, mut cmds)
         }
         .Primed => {}
+        .Guest { ticket, song } => s.jam_song(ticket, song)
         .Elsewhere(on) => s.play.on = on
         .Thin(on) => {
             let is = on && s.play.on

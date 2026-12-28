@@ -158,6 +158,12 @@ pub enum Msg {
     DialogText(str)
     DialogAbout(str)
     DialogOk
+    JamOpen
+    JamStart
+    JamText(str)
+    JamJoin
+    JamLeave
+    JamCopy
     NewList
     NewListOf(Vec<u32>)
     AddSongs { list: str, songs: Vec<u32> }
@@ -230,6 +236,8 @@ pub enum Dialog {
     Keys
     /// Who made a song; what is known of it is in `credits`.
     Credits
+    /// Hearing together; what is known of it is in `jam`.
+    Jam
 }
 
 /// The credits of the song `uri`; no lines and no `trouble` while they are on their way.
@@ -345,6 +353,10 @@ pub struct SoloView {
     pub waited: u64 = 0
     /// The song that plays now is Soloist's.
     pub now: bool = false
+    /// Its name at Spotify, once it has signed in.
+    pub device: str = ""
+    /// It has begun a song of somebody in the Jam: the player here makes way.
+    pub taken: bool = false
 }
 @derive(Copy, Eq, Show) pub enum SoloStep { Key, Fetch, Pair, Hear, Done, Bad }
 
@@ -396,6 +408,7 @@ pub struct State {
     /// How many songs of the artist whose page is open are liked.
     pub liked_here: u64 = 0
     pub credits: CreditsView = CreditsView {}
+    pub jam: JamView = JamView {}
     /// Whether all of an artist's popular songs show, or the first five.
     pub popular_all: bool = false
     pub back: Vec<Place> = []
@@ -560,6 +573,7 @@ pub enum Ask {
     Kept { clear: bool }
     /// In which of the person's playlists these songs are.
     Where { ticket: u64, songs: Vec<str> }
+    Jam(JamWish)
 }
 
 /// What the library's thread answers.
@@ -595,6 +609,9 @@ pub enum News {
     KeysGiven(bool)
     Solo { state: SoloState, hears: Hears }
     SoloKeyBad
+    SoloDevice(str)
+    /// `answer` when it was asked for; otherwise it has changed at Spotify.
+    Jam { now: Option<JamNow>, trouble: str, answer: bool }
     /// The made-up library, whole.
     Pretend
 }
@@ -614,6 +631,8 @@ pub enum Told {
     Thin(bool)
     /// The song from the last time waits ready.
     Primed
+    /// Somebody in the Jam chose this, and it plays.
+    Guest { ticket: u64, song: Song }
 }
 
 /// For the player. A `ticket` names one playing of a song; answers carry it.

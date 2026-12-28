@@ -41,6 +41,7 @@ priv fn connect(config: librespot.Config) needs { librespot.World, std.sys.Stdio
                     .Play { context, song, index, at_ms, .. } => "told play $context $song $index $at_ms",
                     _ => "told something",
                 },
+                .Jam(j) => "jam ${if j is .Some(x) { "${x.id}, ${x.members.len()} in it" } else { "over" }}",
             })
         }
         if step == 0 && s.is_live() && std.sys.Clock.now() - start > 1_000_000_000 {

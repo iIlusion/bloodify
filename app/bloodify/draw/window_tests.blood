@@ -557,3 +557,42 @@ test "the clock ticks only where it is seen" {
     s.stage_words = true
     assert s.tick_ms(true) == 50
 }
+
+test "in a Jam a song of ours is told from one that others chose" {
+    let line: Vec<soloist.Entry> = [soloist.Entry { uri: "b", name: "", by: "", ms: 0, queued: true }]
+    assert chosen_by_others("a", "", [])
+    assert chosen_by_others("a", "b", line)
+    assert !chosen_by_others("b", "b", line)
+    // Ours, under another address.
+    assert !chosen_by_others("b2", "b", [])
+}
+
+test "a Jam waits for Soloist, then songs that are added go to all in it" {
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    s.solo.on = true
+    s.solo.done = true
+    s.news(.SoloDevice("d0"), mut cmds)
+    assert s.asks.len() == 1 && s.asks[0] is .Jam(.Look)
+    s.asks = []
+    s.news(.SoloDevice(""), mut cmds)
+    on(mut s, .JamStart, mut cmds)
+    assert s.jam.busy && s.asks.is_empty()
+    s.news(.SoloDevice("d1"), mut cmds)
+    assert s.asks.any({ a => a is .Jam(.Start { device }) && device == "d1" })
+    s.news(.Jam { now: .Some(JamNow { mine: true, link: "l", people: [JamPerson { name: "Me", host: true, me: true }] }), trouble: "", answer: true }, mut cmds)
+    assert !s.jam.busy && !s.jamming()
+    s.told(.Guest { ticket: 9, song: Song { uri: "spotify:track:g", name: "Theirs" } }, mut cmds)
+    let deck: std.sync.Channel<ToSolo> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move deck)
+    let sent: u64 = 0
+    s.for_solo(deck, mut sent)
+    // What played here makes way.
+    assert s.jamming() && s.playing == 9 && s.orders.any({ o => o is .Stop })
+    while std.Result.ok(deck.try_recv()) is .Some(_) {}
+    on(mut s, .Act(.InLine), mut cmds)
+    on(mut s, .Next, mut cmds)
+    assert s.solo_asks.len() == 2 && s.solo_asks[0] is .Queue(_) && s.solo_asks[1] is .Next
+    s.news(.Jam { now: .None, trouble: "", answer: false }, mut cmds)
+    assert !s.jamming()
+}

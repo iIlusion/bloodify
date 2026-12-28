@@ -78,7 +78,7 @@ fn draw_bar(mut v: ui.View<Msg>, look: Look, s: State) {
         }
         // Beside the line only the time moves, once a second.
         let at = if s.play.held is .Some(x) { bits(x) } else if look.apart >= 2 { 0 } else { s.play.at_ms / 1000 + 1 }
-        if !s.replays() || s.play.loading || goal { draw_parts(mut v, look, s, side) } else if v.begin_memo("parts", stamp([stamp(s.window_stamp(look)), 4, at])) is .Some(g) {
+        if !s.replays() || s.play.loading || goal { draw_parts(mut v, look, s, side) } else if v.begin_memo("parts", stamp([stamp(s.window_stamp(look)), if s.jam.now is .Some(_) { 5 } else { 4 }, at])) is .Some(g) {
             draw_parts(mut v, look, s, side)
             v.end_memo(move g)
         }
@@ -163,6 +163,8 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
             switch(mut v, s.way(), "now", "play.square", "Now playing", lamp(s.right is .Now), 36.0, 18.0, .Show(.Now))
             switch(mut v, s.way(), "words", "quote.bubble", "Lyrics", lamp(s.right is .Lyrics), 36.0, 18.0, .Show(.Lyrics))
             switch(mut v, s.way(), "line", "queue", "Queue", lamp(s.right is .Queue), 36.0, 18.0, .Show(.Queue))
+            // As the others it needs 38 points; the time beside it takes 124.
+            if side >= if s.w >= 1200.0 { 472.0 } else { 348.0 } { switch(mut v, s.way(), "jam", "person.2.fill", "Jam", lamp(s.jam.now is .Some(_)), 36.0, 18.0, .JamOpen) }
             icon(mut v, s.way(), "stage", "sparkles.tv", "Visualizer", 36.0, 18.0, DIM, .Stage(true))
             v.spacer("s2", px(6.0), px(1.0))
             icon(mut v, s.way(), "mute", if s.muted || s.volume == 0.0 { "speaker.slash.fill" } else if s.volume < 0.5 { "speaker.wave.1.fill" } else { "speaker.wave.2.fill" }, "Mute", 32.0, 16.0, DIM, .Mute)

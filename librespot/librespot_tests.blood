@@ -133,3 +133,24 @@ test "facts of a song read back, and only whole and fresh ones" {
         assert facts_from(bad, 100) is .None
     }
 }
+
+test "a Jam's word is found in every kind of link, and nothing else gets into an address" {
+    assert jam_token("https://open.spotify.com/socialsession/AbC123?si=x") == .Some("AbC123")
+    assert jam_token("spotify:socialsession:AbC123") == .Some("AbC123")
+    assert jam_token("<a href=\"https://open.spotify.com/socialsession/AbC123\">") == .Some("AbC123")
+    assert jam_token("https://open.spotify.com/socialsession/../me") == .None
+    assert jam_token("https://open.spotify.com/track/AbC123") == .None
+}
+
+test "a Jam is read in both spellings, and a message without people changes nothing" {
+    let old = "{\"session_id\":\"s1\",\"join_session_url\":\"https://x/sessions/join/Tok9\",\"session_owner_id\":\"o\",\"is_session_owner\":true,\"session_members\":[{\"id\":\"o\",\"username\":\"me\",\"display_name\":\"Me\"},{\"id\":\"g\",\"username\":\"guest\"}]}"
+    let new = "{\"sessionId\":\"s1\",\"joinSessionUrl\":\"https://x/sessions/join/Tok9\",\"sessionOwnerId\":\"o\",\"isSessionOwner\":true,\"sessionMembers\":[{\"id\":\"o\",\"username\":\"me\",\"displayName\":\"Me\"},{\"id\":\"g\",\"username\":\"guest\"}]}"
+    let a = read_jam(std.json.Value.parse_bytes(std.bytes.of_str(old))?, "me")
+    assert a == read_jam(std.json.Value.parse_bytes(std.bytes.of_str(new))?, "me")
+    let .Some(j) = a else { fail std.NotFound {} }
+    assert j.mine && j.link == "https://open.spotify.com/socialsession/Tok9" && j.members.len() == 2
+    assert j.members[0].is_me && j.members[0].is_host && j.members[1].name == "guest" && !j.members[1].is_host
+    assert jam_update(std.json.Value.parse_bytes(std.bytes.of_str("{\"reason\":\"USER_JOINED\",\"session\":$old}"))?, "me") is .Some(.Jam(.Some(x))) && x == j
+    assert jam_update(std.json.Value.parse_bytes(std.bytes.of_str("{\"reason\":\"SESSION_MEMBER_PAUSE_CHANGED\",\"session\":{\"session_id\":\"s1\"}}"))?, "me") is .None
+    assert jam_update(std.json.Value.parse_bytes(std.bytes.of_str("{\"reason\":\"SESSION_DELETED\"}"))?, "me") is .Some(.Jam(.None))
+}

@@ -36,6 +36,10 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         s.solo_on_(m, mut cmds)
         return
     }
+    if m is .JamOpen | .JamStart | .JamText(_) | .JamJoin | .JamLeave | .JamCopy {
+        s.jam_on(m, mut cmds)
+        return
+    }
     match move m {
         .Nothing | .Tick => {}
         .Go(p) => if p is .Search { s.ask(mut cmds) } else { s.go(p) }
@@ -84,7 +88,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Open(on) => s.open(on, mut cmds)
         .PlayList { uri, mixed } => s.play_list(uri, .None, mixed, mut cmds)
         .Toggle => s.toggle(mut cmds)
-        .Next => s.skip(true, mut cmds)
+        .Next => if s.jamming() { s.solo_asks.push(.Next) } else { s.skip(true, mut cmds) }
         .Previous => {
             if s.play.at_ms > 3000 { s.seek(0) } else { s.back(mut cmds) }
         }
@@ -390,6 +394,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .ClearSongs => s.asks.push(.Kept { clear: true })
         .Waited => s.waited()
         .SoloOpen | .SoloClose | .SoloGo | .SoloText(_) | .SoloDeaf | .SoloUse(_) | .SoloRekey | .SoloRemove | .SoloWaited => {}
+        .JamOpen | .JamStart | .JamText(_) | .JamJoin | .JamLeave | .JamCopy => {}
         .HaltAgain => {
             s.halt = .None
             if s.play.trouble.is_empty() { return }
@@ -1075,6 +1080,11 @@ priv fn State.act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) {
     match a {
         .Play => s.play_list(m.uri, .None, false, mut cmds)
         .PlayMixed => s.play_list(m.uri, .None, true, mut cmds)
+        .PlayNext | .InLine if s.jamming() => {
+            let uris = [s.lib.songs.get(n).uri.clone() for n in m.songs if !s.lib.songs.get(n).is_local()]
+            s.say(if uris.is_empty() { on_pc("The others can't hear the files of this Mac") } else { "Added to the Jam" }, .Plain, mut cmds)
+            for uri in uris { s.solo_asks.push(.Queue(uri.clone())) }
+        }
         .PlayNext => {
             s.queue.play_next(m.songs)
             s.prepare()
@@ -1358,7 +1368,7 @@ priv fn State.dialog_ok(mut s: State, mut cmds: ui.Cmds<Msg>) {
             if s.place.key() == list { s.go(.Home) }
             s.change(.Leave { list }, "Deleted $name", mut cmds)
         }
-        .Keys | .Credits => {}
+        .Keys | .Credits | .Jam => {}
     }
 }
 

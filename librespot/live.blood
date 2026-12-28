@@ -15,6 +15,8 @@ pub enum Event {
     Devices
     /// Another device tells this one what to do. Only after `Session.appear`.
     Told(Command)
+    /// The Jam this account is in now, or that it is in none any more.
+    Jam(Option<Jam>)
 }
 
 priv struct Live {
@@ -177,6 +179,8 @@ priv fn live_message(mut s: Session, message: [u8]) needs { World } fails { Erro
         // ClusterUpdate
         s.live.cluster = read_cluster(deep(body, [1], DOING_DEVICES)?)?
         s.live.news.push(.Devices)
+    } else if uri.contains("social-connect/v2/session_update") {
+        if jam_update(std.json.Value.parse_bytes(body) ?? .Null, s.account.user) is .Some(e) { s.live.news.push(e.clone()) }
     } else if uri.starts_with("hm://connect-state/v1/connect/volume") {
         for p in parts(body, DOING_DEVICES)? {
             if p.n == 1 {

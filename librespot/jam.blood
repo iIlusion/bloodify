@@ -1,0 +1,132 @@
+/// A Jam: several people hear the same songs at once, and may choose them together. At Spotify it is a "social session".
+/// It lies beside Spotify Connect: this session starts, joins and ends it, and what plays in it reaches the device that
+/// was named, as any other wish of a remote control does.
+namespace librespot
+
+priv const DOING_JAM: str = "speaking about the Jam"
+priv const JAM_LINK: str = "https://open.spotify.com/socialsession/"
+
+@derive(Eq)
+pub struct JamMember {
+    pub id: str
+    pub name: str
+    /// The address of their picture, or "".
+    pub picture: str = ""
+    pub is_host: bool = false
+    pub is_me: bool = false
+}
+
+@derive(Eq)
+pub struct Jam {
+    pub id: str
+    /// Whether it is this account's: then leaving it ends it for all.
+    pub mine: bool = false
+    /// What lets others in, or "" when Spotify does not say.
+    pub link: str = ""
+    pub members: Vec<JamMember> = []
+}
+
+/// The word that lets one into a Jam, out of a link or an address that somebody sent, or a page that names it. Letters and
+/// digits only, as it goes into an address.
+pub fn jam_token(link: str) -> Option<str> {
+    for mark in ["/socialsession/", "spotify:socialsession:", "/sessions/join/"] {
+        if !link.contains(mark) { continue }
+        let rest = link.split(mark)[1].clone()
+        let n: u64 = 0
+        while n < rest.len() && is_letter(rest.byte(n)) { n += 1 }
+        if n > 0 { return .Some(rest[0..n].clone()) }
+    }
+    .None
+}
+
+priv fn is_letter(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
+
+/// Spotify's apps also share a short link, which leads to the long one.
+priv const SHORT_LINK: str = "https://spotify.link/"
+priv fn token_of(link: str) -> str needs { World } fails { Error } {
+    if jam_token(link) is .Some(t) { return t.clone() }
+    if link.starts_with(SHORT_LINK) {
+        let page = fetch(Request { url: link.clone(), headers: [("User-Agent", "Mozilla/5.0")] }, DOING_JAM)?
+        if jam_token(std.text.from_utf8_lossy(page.body)) is .Some(t) { return t.clone() }
+    }
+    fail .BadLink { text: link.clone() }
+}
+
+/// Spotify writes the same names in two ways.
+priv fn either(v: std.json.Value, one: str, other: str) -> str {
+    let a = text_at(v, one)
+    if a.is_empty() { text_at(v, other) } else { a }
+}
+
+/// `user` is this account's name.
+priv fn read_jam(v: std.json.Value, user: str) -> Option<Jam> {
+    let id = either(v, "session_id", "sessionId")
+    if id.is_empty() { return .None }
+    let mine = flag_at(v, "is_session_owner") || flag_at(v, "isSessionOwner")
+    let owner = either(v, "session_owner_id", "sessionOwnerId")
+    let token = jam_token(either(v, "join_session_url", "joinSessionUrl")) ?? ""
+    let list = if count_at(v, "session_members") > 0 { "session_members" } else { "sessionMembers" }
+    let members: Vec<JamMember> = []
+    for i in 0..count_at(v, list) {
+        let (who, name) = (text_at(v, "$list/$i/id"), text_at(v, "$list/$i/username"))
+        let shown = either(v, "$list/$i/display_name", "$list/$i/displayName")
+        let me = name == user || flag_at(v, "$list/$i/is_current_user") || flag_at(v, "$list/$i/isCurrentUser")
+        members.push(JamMember { id: who.clone(), name: if shown.is_empty() { name.clone() } else { shown }, picture: either(v, "$list/$i/image_url", "$list/$i/imageUrl"),
+            is_host: if owner.is_empty() { me && mine } else { who == owner || name == owner }, is_me: me })
+    }
+    .Some(Jam { id, mine, link: if token.is_empty() { "" } else { "$JAM_LINK$token" }, members })
+}
+
+priv fn jam_ask(s: Session, method: str, path: str) -> Ask {
+    // The line for changes is what ties the Jam to us: on it comes who joins and leaves.
+    Ask { method: method.clone(), path: path.clone(), accept: "application/json", headers: [("spotify-connection-id", s.live.connection.clone())], extras: false, doing: DOING_JAM }
+}
+
+priv fn jam_answer(s: Session, body: [u8]) -> Jam fails { Error } {
+    let v = std.json.Value.parse_bytes(body) ?? .Null
+    let j = read_jam(v, s.account.user)
+    if j is .Some(x) { x.clone() } else { fail .Garbled { doing: DOING_JAM, why: "it names no Jam" } }
+}
+
+/// The Jam this account is in. Asking starts none.
+pub fn Session.jam(mut s: Session) -> Option<Jam> needs { World } fails { Error } {
+    let body = try { ask(mut s, jam_ask(s, "GET", "/social-connect/v2/sessions/current"))? } catch {
+        Error.Http { status, .. } if status == 404 => return .None,
+        x => fail x,
+    }
+    .Some(jam_answer(s, body)?)
+}
+
+/// Starts a Jam that plays on `device`, or gives the one that runs. The session must be live.
+pub fn Session.start_jam(mut s: Session, device: str) -> Jam needs { World } fails { Error } {
+    let body = ask(mut s, jam_ask(s, "GET", "/social-connect/v2/sessions/current_or_new?activate=true&local_device_id=$device&type=REMOTE"))?
+    jam_answer(s, body)?
+}
+
+/// Joins the Jam of somebody's link, and hears it on `device`.
+pub fn Session.join_jam(mut s: Session, link: str, device: str) -> Jam needs { World } fails { Error } {
+    let token = token_of(link)?
+    match tell(mut s, jam_ask(s, "POST", "/social-connect/v2/sessions/join/$token?playback_control=listen_and_control&join_type=deeplinking&local_device_id=$device"))? {
+        .Done(body) => jam_answer(s, body)?,
+        .Unsure(e) => fail e.clone(),
+    }
+}
+
+/// Leaves the Jam; one's own ends for all.
+pub fn Session.leave_jam(mut s: Session, j: Jam, device: str) needs { World } fails { Error } {
+    let a = if j.mine { jam_ask(s, "DELETE", "/social-connect/v3/sessions/${j.id}?local_device_id=$device") } else { jam_ask(s, "POST", "/social-connect/v2/sessions/leave") }
+    match tell(mut s, a)? {
+        .Done(_) => {},
+        .Unsure(e) => fail e.clone(),
+    }
+}
+
+/// SessionUpdate: what came on the line. A message without members says nothing about them.
+priv fn jam_update(v: std.json.Value, user: str) -> Option<Event> {
+    let why = text_at(v, "reason")
+    if why == "SESSION_DELETED" || why == "YOU_LEFT" || why == "YOU_WERE_KICKED" { return .Some(.Jam(.None)) }
+    let .Some(x) = dig(v, "session") else { return .None }
+    let j = read_jam(x, user) ?? return .None
+    if j.members.is_empty() { return .None }
+    .Some(.Jam(.Some(j)))
+}

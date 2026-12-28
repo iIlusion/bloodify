@@ -9,6 +9,11 @@ pub enum ToSolo {
     Key(str)
     /// Asks macOS whether we may hear Soloist, for the pictures and the equalizer.
     Listen
+    /// Whether a Jam is on, and whether it is ours.
+    Jam(Option<bool>)
+    /// For all in the Jam.
+    Queue(str)
+    Next
     Off
     /// Removes the key, the pairing and the program.
     Forget
@@ -55,6 +60,10 @@ priv linear struct Solo {
     next: Option<(u64, str)>
     queued: str = ""
     stale: Vec<str>
+    /// In a Jam (`true`: ours) others choose songs too. `line` is what Soloist says comes next.
+    jam: Option<bool> = .None
+    line: Vec<soloist.Entry>
+    device: str = ""
     nth: u64 = 0
     turn: u64 = 1_000_000_000_000
 }
@@ -191,7 +200,13 @@ priv fn Solo.obey(mut p: Solo, o: Order) needs { SoloWorld } {
 
 /// What Soloist tells of the song.
 priv fn Solo.heard_of(mut p: Solo, n: soloist.Now, told: std.sync.Channel<Told>) needs { SoloWorld } {
-    if p.uri.is_empty() || !(p.s.state() is .Ready { .. }) { return }
+    if !(p.s.state() is .Ready { .. }) { return }
+    if p.jam is .Some(_) && p.is_others(n) {
+        // It is told while it still loads. Taken for a mistake of Soloist's then, it would be stopped.
+        if n.status is .Playing | .Buffering { p.others(n, told) }
+        return
+    }
+    if p.uri.is_empty() { return }
     if !p.begun {
         if !(n.status is .Playing) || (n.uri != p.uri && n.uri == p.before) { return }
         p.begun = true
@@ -223,13 +238,14 @@ priv fn Solo.heard_of(mut p: Solo, n: soloist.Now, told: std.sync.Channel<Told>)
         }
         return
     }
-    if n.status is .Idle && p.on {
+    let theirs = p.jam == .Some(false)
+    if n.status is .Idle && p.on && !theirs {
         p.over(told)
         return
     }
     // The person did that on another device.
     if (n.status is .Paused) && p.on {
-        if n.ms > 0 && n.at_ms + 1500 > n.ms { p.over(told) } else {
+        if !theirs && n.ms > 0 && n.at_ms + 1500 > n.ms { p.over(told) } else {
             p.on = false
             let _ = told.try_send(.Elsewhere(false))
         }
@@ -243,6 +259,33 @@ priv fn Solo.heard_of(mut p: Solo, n: soloist.Now, told: std.sync.Channel<Told>)
         p.thin = thin
         let _ = told.try_send(.Thin(thin))
     }
+}
+
+/// Whether `uri`, which has begun, is somebody else's: ours, `queued`, still waits in the line then. Under another address
+/// (Spotify may put another edition in its place) ours doesn't.
+fn chosen_by_others(uri: str, queued: str, line: Vec<soloist.Entry>) -> bool { uri != queued && (queued.is_empty() || line.any({ e => e.uri == queued })) }
+
+priv fn Solo.is_others(p: Solo, n: soloist.Now) -> bool {
+    if !n.active || n.uri.is_empty() || n.uri == p.real && p.begun { return false }
+    // A song of ours is on its way.
+    if !p.begun && !p.uri.is_empty() || p.stale.contains(n.uri) { return false }
+    chosen_by_others(n.uri, p.queued, p.line)
+}
+
+/// What the player here calls a song that it was not asked for, until it is asked for one.
+priv const NOBODYS: u64 = 1 << 62
+
+priv fn Solo.others(mut p: Solo, n: soloist.Now, told: std.sync.Channel<Told>) needs { SoloWorld } {
+    if p.ticket == 0 { p.ticket = NOBODYS }
+    p.uri = n.uri.clone()
+    p.real = n.uri.clone()
+    p.from_ms = 0
+    p.sought = .None
+    p.begun = true
+    p.on = true
+    p.thin = n.status is .Buffering
+    if p.speaker is .Some(x) { x.resume() }
+    let _ = told.try_send(.Guest { ticket: p.ticket, song: Song { uri: n.uri.clone(), name: n.name.clone(), by: n.by.clone(), album: n.album.clone(), cover: n.cover.clone(), ms: n.ms } })
 }
 
 priv fn Solo.over(mut p: Solo, told: std.sync.Channel<Told>) needs { SoloWorld } {
@@ -263,8 +306,10 @@ priv fn Solo.look(mut p: Solo, news: std.sync.Channel<News>, told: std.sync.Chan
                 match state {
                     .Ready { .. } => {
                         // The order and the end of a list are ours to say.
-                        p.s.shuffle(false)
-                        p.s.repeat(.Off)
+                        if p.jam != .Some(false) {
+                            p.s.shuffle(false)
+                            p.s.repeat(.Off)
+                        }
                         p.level()
                     }
                     .Failed(t) => if p.ticket != 0 && p.on { let _ = told.try_send(.Failed { ticket: p.ticket, why: on_pc(t.message()), passing: true, refused: .No }) }
@@ -284,8 +329,14 @@ priv fn Solo.look(mut p: Solo, news: std.sync.Channel<News>, told: std.sync.Chan
             }
             .Now(n) => p.heard_of(n, told)
             .Refused(why) => if !p.begun && !p.uri.is_empty() && p.on { let _ = told.try_send(.Failed { ticket: p.ticket, why: why.clone(), passing: true, refused: .No }) }
-            .Queue(_) | .Missed(_) => {}
+            .Queue(q) => p.line = q.clone()
+            .Missed(_) => {}
         }
+    }
+    if p.s.device() != p.device {
+        p.device = p.s.device()
+        let _ = news.try_send(.SoloDevice(p.device.clone()))
+        new = true
     }
     if p.s.is_debug() && std.sys.Clock.now() - p.told_at > 1_000_000_000 {
         p.told_at = std.sys.Clock.now()
@@ -310,7 +361,7 @@ priv fn Solo.look(mut p: Solo, news: std.sync.Channel<News>, told: std.sync.Chan
     if p.begun && p.on {
         p.from_ms = p.place()
         let n = p.s.now()
-        if p.queued.is_empty() && p.next is .Some((_, uri)) && n.ms > 0 && p.from_ms + HAND_OVER > n.ms {
+        if p.jam != .Some(false) && p.queued.is_empty() && p.next is .Some((_, uri)) && n.ms > 0 && p.from_ms + HAND_OVER > n.ms {
             p.queued = uri.clone()
             p.s.queue(uri)
         }
@@ -359,7 +410,7 @@ priv fn Solo.end(move p: Solo) needs { SoloWorld } {
 
 /// The thread. `silent` never touches the Mac's sound.
 pub fn solo_on(silent: bool, config: soloist.Config, inbox: std.sync.Channel<ToSolo>, news: std.sync.Channel<News>, told: std.sync.Channel<Told>, now: std.sync.Mutex<Now>, ring: std.sync.Mutex<Ring>, wake: () -> ()) needs { SoloWorld } {
-    let p = Solo { s: soloist.Soloist.new(config.clone()), check: .None, tap: .None, speaker: .None, eq: sound.Eq.new(), hears: .Unknown, block: [], next: .None, stale: [], sought: .None }
+    let p = Solo { s: soloist.Soloist.new(config.clone()), check: .None, tap: .None, speaker: .None, eq: sound.Eq.new(), hears: .Unknown, block: [], next: .None, stale: [], line: [], sought: .None }
     defer Solo.end(move p)
     loop {
         let nap = if p.tap is .Some(_) { 20 } else if p.hears is .Asking { 50 } else { p.s.wait_ms() }
@@ -383,6 +434,15 @@ pub fn solo_on(silent: bool, config: soloist.Config, inbox: std.sync.Channel<ToS
                     if move old is .Some(o) { sound.CaptureCheck.close(move o) }
                     let _ = news.try_send(.Solo { state: plain(p.s.state()), hears: p.hears })
                 }
+                .Jam(whose) => {
+                    p.jam = whose
+                    // Who has just come in hears what plays already.
+                    let n = p.s.now()
+                    p.heard_of(n, told)
+                }
+                .Queue(uri) => p.s.queue(uri)
+                // A song that somebody has put in goes first; without one it is for our own queue to say.
+                .Next => if p.jam == .Some(false) || p.line.any({ e => e.queued }) { p.s.next() } else { let _ = told.try_send(.Ended(p.ticket)) }
                 .Off => {
                     p.obey(.Stop)
                     p.unhear()

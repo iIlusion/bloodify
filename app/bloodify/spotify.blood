@@ -40,6 +40,7 @@ struct Desk {
     held: Map<str, Held> = Map.new()
     where: Option<Search> = .None
     offline: bool = false
+    jam: Option<librespot.Jam> = .None
     /// Whether it is still to be found out if this account gets song keys: the songs asked for, how many Spotify refused, and
     /// since when an answer is due.
     trying: bool = false
@@ -193,6 +194,7 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
     wake()
     s.listen()
     d.pending.push(.Ask(.Library))
+    d.pending.push(.Ask(.Jam(.Look)))
     let ticked = std.sys.Clock.now()
     loop {
         // Everything that waits, without waiting.
@@ -544,6 +546,11 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
                 .Missing
             } }
             let _ = news.try_send(.Words { uri: uri.clone(), words })
+        }
+        .Jam(w) => {
+            let trouble = ""
+            try { d.jam_do(mut s, w, news)? } catch { e => if w is .Look { passed_over(e) } else { trouble = if e is .BadLink { .. } { "That is no link to a Jam" } else if e is .Http { status: 404, .. } { "This Jam is over" } else { say_error(e) } } }
+            let _ = news.try_send(.Jam { now: jam_shown(d.jam), trouble, answer: !(w is .Look) })
         }
         .Credits(uri) => {
             let lines: Vec<CreditLine> = []
@@ -1015,6 +1022,38 @@ priv fn Desk.take_back(mut d: Desk, mut s: librespot.Session, ticket: u64, of: u
     }
 }
 
+priv fn jam_shown(j: Option<librespot.Jam>) -> Option<JamNow> {
+    let .Some(x) = j else { return .None }
+    .Some(JamNow { mine: x.mine, link: x.link.clone(), people: [JamPerson { name: m.name.clone(), host: m.is_host, me: m.is_me } for m in x.members] })
+}
+
+priv fn Desk.jam_do(mut d: Desk, mut s: librespot.Session, w: JamWish, news: std.sync.Channel<News>) needs { librespot.World } fails { librespot.Error } {
+    match w {
+        .Look => d.jam = s.jam()?
+        .Start { device } => {
+            d.wait_for(mut s, device, news)
+            d.jam = .Some(s.start_jam(device)?)
+        }
+        .Join { link, device } => {
+            d.wait_for(mut s, device, news)
+            d.jam = .Some(s.join_jam(link, device)?)
+        }
+        .Leave { device } => if d.jam.clone() is .Some(j) {
+            s.leave_jam(j, device)?
+            d.jam = .None
+        }
+    }
+}
+
+/// Soloist may only just have woken up: Spotify needs a moment to know it.
+priv fn Desk.wait_for(mut d: Desk, mut s: librespot.Session, device: str, news: std.sync.Channel<News>) needs { librespot.World } {
+    for _ in 0..40u64 {
+        for e in s.events() { d.changed(mut s, e, news) }
+        if s.is_live() && s.devices().any({ x => x.id == device }) { return }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
 /// Something changed on another device.
 priv fn Desk.changed(mut d: Desk, mut s: librespot.Session, e: librespot.Event, news: std.sync.Channel<News>) needs { librespot.World } {
     match e {
@@ -1032,6 +1071,10 @@ priv fn Desk.changed(mut d: Desk, mut s: librespot.Session, e: librespot.Event, 
         .Saved { uri, .. } => if uri.starts_with("spotify:track:") || uri.is_empty() {
             if !d.pending.any({ p => p is .Ask(.List(u)) && u == LIKED }) { d.pending.push(.Ask(.List(LIKED))) }
         } else { try { d.side(mut s, news)? } catch { x => passed_over(x) } }
+        .Jam(j) => {
+            d.jam = j.clone()
+            let _ = news.try_send(.Jam { now: jam_shown(d.jam), trouble: "", answer: false })
+        }
         .Devices | .Told(_) => {}
     }
 }

@@ -159,7 +159,7 @@ fn fluent(name: str) -> Option<str> {
         "text.append" | "list.bullet" => "\u{E8FD}", "text.line.first.and.arrowtriangle.forward" => "\u{E893}",
         "square.grid.2x2" => "\u{F0E2}", "square.grid.3x3" => "\u{E80A}", "checkmark.circle.fill" => "\u{EC61}", "circle" => "\u{EA3A}",
         "wifi.slash" => "\u{F384}", "exclamationmark.circle" => "\u{E783}", "exclamationmark.triangle.fill" => "\u{E7BA}", "pin.slash" => "\u{E77A}",
-        "dot.radiowaves.left.and.right" => "\u{E93E}", "arrow.up.left.and.arrow.down.right" => "\u{E740}", "arrow.uturn.backward" => "\u{E7A7}", "command" => "\u{E945}", "keyboard" => "\u{E765}",
+        "dot.radiowaves.left.and.right" => "\u{E93E}", "arrow.up.left.and.arrow.down.right" => "\u{E740}", "arrow.uturn.backward" => "\u{E7A7}", "command" => "\u{E945}", "keyboard" => "\u{E765}", "person.2.fill" => "\u{E716}",
         _ => return .None,
     })
 }

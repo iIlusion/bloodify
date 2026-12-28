@@ -25,7 +25,9 @@ Bloodify finds out as you sign in, says so, and offers another way: **Settings â
 3. Choose "Bloodify" once among the devices in Spotify's app, on the same network.
 4. Allow System Audio Recording, if you want the visualizers and the equalizer. Only Soloist is heard, and nothing is recorded.
 
-It needs Premium, takes some more memory, and Spotify may refuse single accounts there too.
+It needs Premium, takes some more memory, and Spotify may refuse single accounts there too. Spotify's own app is needed for step 3 only: afterwards it can stay closed.
+
+With Soloist there is a **Jam** too: the button with the two people starts one and copies its link, or joins somebody else's by theirs. All hear the same songs and can put some in. Those go first, then your own queue goes on.
 
 ## Install
 

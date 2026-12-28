@@ -149,16 +149,20 @@ fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
         draw_credits(mut v, s)
         return
     }
+    if d is .Jam {
+        draw_jam(mut v, s)
+        return
+    }
     if d is .Keys {
         draw_keys(mut v, s)
         return
     }
     draw_behind(mut v, 0.72)
     let w: f32 = 420.0
-    let h: f32 = match d { .Make { .. } => 190.0, .Words { .. } => 244.0, .Delete { .. } => 180.0, .Keys | .Credits => 0.0 }
+    let h: f32 = match d { .Make { .. } => 190.0, .Words { .. } => 244.0, .Delete { .. } => 180.0, .Keys | .Credits | .Jam => 0.0 }
     float(mut v, "dialog", (s.w - w) * 0.5, (s.h - h) * 0.4, w, h) { v =>
         v.col("in", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(24.0) }) { v =>
-            let (title, ok): (str, str) = match d { .Make { .. } => ("New playlist", "Create"), .Words { .. } => ("Edit details", "Save"), .Delete { name, .. } => ("Delete $name?", "Delete"), .Keys | .Credits => ("", "") }
+            let (title, ok): (str, str) = match d { .Make { .. } => ("New playlist", "Create"), .Words { .. } => ("Edit details", "Save"), .Delete { name, .. } => ("Delete $name?", "Delete"), .Keys | .Credits | .Jam => ("", "") }
             line(mut v, "t", title, .Fill, type_of(21.0, BOLD, TEXT))
             v.describe_heading()
             match d {
@@ -168,7 +172,7 @@ fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
                     big_field(mut v, "about", "A few words about it", about) { move t => .DialogAbout(t) }
                 }
                 .Delete { .. } => v.text("a", "It leaves your library. Undo brings it back.", v.style(type_of(14.5, REGULAR, DIM)))
-                .Keys | .Credits => {}
+                .Keys | .Credits | .Jam => {}
             }
             v.row("deeds", ui.Box { h: .Fill, gap: 10.0, align: .End, justify: .End }) { v =>
                 pill(mut v, "no", "Cancel", "", false, .Close)
