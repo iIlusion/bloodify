@@ -149,7 +149,8 @@ priv fn Solo.play(mut p: Solo) needs { SoloWorld } {
     p.sought = .None
     p.asked = std.sys.Clock.now()
     p.before = p.s.now().uri
-    if p.s.state() is .Off { p.s.start() }
+    // Play is also how the person tries once more after it gave up.
+    if p.s.state() is .Off | .Failed(_) { p.s.start() }
     p.s.play(p.uri)
 }
 
@@ -328,7 +329,7 @@ priv fn Solo.look(mut p: Solo, news: std.sync.Channel<News>, told: std.sync.Chan
                 }
             }
             .Now(n) => p.heard_of(n, told)
-            .Refused(why) => if !p.begun && !p.uri.is_empty() && p.on { let _ = told.try_send(.Failed { ticket: p.ticket, why: why.clone(), passing: true, refused: .No }) }
+            .Refused(why) => if !p.begun && !p.uri.is_empty() && p.on { let _ = told.try_send(.Failed { ticket: p.ticket, why: on_pc(why), passing: true, refused: .No }) }
             .Queue(q) => p.line = q.clone()
             .Missed(_) => {}
         }

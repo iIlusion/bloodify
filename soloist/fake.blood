@@ -124,6 +124,19 @@ priv fn play_scene(scene: str, at: str) needs { soloist.World, std.sys.Stdio } f
         until(mut s, mut all, "gives up", 60_000, { s, _ => s.state() == .Failed(.Crashes { why: "code 1" }) })?
         must(all.filter({ e => e is .State(.Again { .. }) }).len() == 3, "three more times", s)?
         must(s.pid() is .None && s.wait_ms() > 60_000, "at rest", s)?
+    } else if scene == "slip" {
+        // The key is not taken the first time, as on a PC with too much to do: the song comes all the same.
+        s.play("spotify:track:one")
+        until(mut s, mut all, "plays", 15_000, { s, _ => s.now().uri == "spotify:track:one" && s.now().status == .Playing })?
+        must(all.any({ e => e is .State(.Again { .. }) }) && !all.any({ e => e is .Refused(_) }), "tried twice", s)?
+    } else if scene == "nokey" {
+        until(mut s, mut all, "gives up", 60_000, { s, _ => s.state() is .Failed(.Crashes { .. }) })?
+        must(all.filter({ e => e is .State(.Again { .. }) }).len() == 3, "three more times", s)?
+        all = []
+        s.play("spotify:track:one")
+        until(mut s, mut all, "says why", 500, { _, all => all.any({ e => if e is .Refused(w) { w.contains("does not take the key") } else { false } }) })?
+        s.start()
+        must(s.state() is .Again { .. }, "starts anew", s)?
     } else if scene == "badkey" {
         until(mut s, mut all, "the key", 20_000, { s, _ => s.state() == .Failed(.KeyRefused) })?
         must(s.pid() is .None, "stopped", s)?

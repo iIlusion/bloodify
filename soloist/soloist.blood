@@ -235,7 +235,7 @@ priv fn run(mut s: Soloist) needs { World } {
         look_for_build(mut s, false)
         return
     }
-    try { launch_it(mut s, k)? } catch { t => give_up(mut s, t) }
+    try { launch_it(mut s, k)? } catch { t => if t is .Crashes { why } { once_more(mut s, why) } else { give_up(mut s, t) } }
 }
 
 priv fn look_for_build(mut s: Soloist, quiet: bool) needs { World } {
@@ -411,8 +411,13 @@ priv fn ended(mut s: Soloist, code: i32) needs { World } {
         if s.looked == today() { give_up(mut s, .Expired) } else { look_for_build(mut s, false) }
         return
     }
+    once_more(mut s, how(code))
+}
+
+/// It fell over, or did not even start, as may happen while the computer has too much to do. After three more times it stays off.
+priv fn once_more(mut s: Soloist, why: str) needs { World } {
     let pauses: [u64; 3] = [2, 10, 30]
-    if s.failures == 3 { give_up(mut s, .Crashes { why: how(code) }) } else {
+    if s.failures == 3 { give_up(mut s, .Crashes { why: why.clone() }) } else {
         s.failures += 1
         try_again(mut s, pauses[s.failures - 1])
     }
@@ -490,6 +495,7 @@ priv fn tell(mut s: Soloist, message: str) needs { World } {
             s.wishes.push(message.clone())
             s.wake()
         },
+        .Failed(t) => s.events.push(.Refused(t.message())),
         _ => s.events.push(.Refused("Soloist is not ready")),
     }
 }

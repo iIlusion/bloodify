@@ -120,6 +120,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "setup-api-key")) {
         char k[5000]; printf("Paste your API key and press Enter.\nAPI key: "); fflush(stdout);
         if (!fgets(k, sizeof k, stdin)) return 1;
+        if (is("nokey") || (is("slip") && access(file("slipped"), F_OK))) { put("slipped", ""); return 1; }
         k[strcspn(k, "\n")] = 0; mkdir(file("credentials"), 0777); put("credentials/api_key", k); printf("API key saved.\n"); return 0;
     }
     char b[300] = ""; FILE *f = fopen(file("credentials/api_key"), "r"); if (!f || !fgets(b, sizeof b, f)) { printf("Error: API key setup is incomplete.\n"); return 1; } fclose(f);
