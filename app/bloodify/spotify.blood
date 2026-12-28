@@ -41,6 +41,8 @@ struct Desk {
     where: Option<Search> = .None
     offline: bool = false
     jam: Option<librespot.Jam> = .None
+    /// Who has put which row into its queue, as it was last told.
+    jam_asked: Vec<(str, str)> = []
     /// Whether it is still to be found out if this account gets song keys: the songs asked for, how many Spotify refused, and
     /// since when an answer is due.
     trying: bool = false
@@ -551,6 +553,7 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
             let trouble = ""
             try { d.jam_do(mut s, w, news)? } catch { e => if w is .Look { passed_over(e) } else { trouble = if e is .BadLink { .. } { "That is no link to a Jam" } else if e is .Http { status: 404, .. } { "This Jam is over" } else { say_error(e) } } }
             let _ = news.try_send(.Jam { now: jam_shown(d.jam), trouble, answer: !(w is .Look) })
+            d.tell_asked(s, news)
         }
         .Credits(uri) => {
             let lines: Vec<CreditLine> = []
@@ -1028,7 +1031,7 @@ priv fn Desk.take_back(mut d: Desk, mut s: librespot.Session, ticket: u64, of: u
 
 priv fn jam_shown(j: Option<librespot.Jam>) -> Option<JamNow> {
     let .Some(x) = j else { return .None }
-    .Some(JamNow { mine: x.mine, link: x.link.clone(), people: [JamPerson { name: m.name.clone(), host: m.is_host, me: m.is_me } for m in x.members] })
+    .Some(JamNow { mine: x.mine, link: x.link.clone(), people: [JamPerson { user: m.user.clone(), picture: m.picture.clone(), name: m.name.clone(), host: m.is_host, me: m.is_me } for m in x.members] })
 }
 
 priv fn Desk.jam_do(mut d: Desk, mut s: librespot.Session, w: JamWish, news: std.sync.Channel<News>) needs { librespot.World } fails { librespot.Error } {
@@ -1078,9 +1081,19 @@ priv fn Desk.changed(mut d: Desk, mut s: librespot.Session, e: librespot.Event, 
         .Jam(j) => {
             d.jam = j.clone()
             let _ = news.try_send(.Jam { now: jam_shown(d.jam), trouble: "", answer: false })
+            d.tell_asked(s, news)
         }
-        .Devices | .Told(_) => {}
+        .Devices => d.tell_asked(s, news)
+        .Told(_) => {}
     }
+}
+
+/// The songs come from Soloist; only Spotify Connect says whose they are.
+priv fn Desk.tell_asked(mut d: Desk, s: librespot.Session, news: std.sync.Channel<News>) {
+    let asked: Vec<(str, str)> = if d.jam is .None { [] } else { s.asked() }
+    if asked == d.jam_asked { return }
+    d.jam_asked = asked.clone()
+    let _ = news.try_send(.JamAsked(asked))
 }
 
 priv fn unescaped(x: str) -> str {

@@ -630,3 +630,33 @@ test "a Jam waits for Soloist, then songs that are added go to all in it" {
     s.news(.Jam { now: .None, trouble: "", answer: false }, mut cmds)
     assert !s.jamming()
 }
+
+test "the Jam's queue shows who has added what" {
+    let line: Vec<soloist.Entry> = [soloist.Entry { uid: x.0.clone(), uri: x.1.clone(), name: x.1.clone(), by: "Band", ms: 9, queued: x.2 } for x in [("q0", "a", true), ("q1", "ours", true), ("q2", "old", true), ("c0", "b", false)]]
+    // In our own Jam what we have handed over ourselves is in our own queue already, and nothing goes on by itself.
+    let own = jam_line(line, true, "ours", ["old"])
+    assert own.len() == 1 && own[0].uid == "q0" && own[0].queued
+    let s = State { w: 1300.0, h: 800.0 }
+    let cmds = ui.Cmds.new<Msg>()
+    s.news(.JamLine(jam_line(line, false, "", [])), mut cmds)
+    assert s.jam.line.is_empty()
+    let people: Vec<JamPerson> = [JamPerson { name: "Me", user: "me", me: true }, JamPerson { name: "Robin", user: "robin", picture: "p", host: true }]
+    s.news(.Jam { now: .Some(JamNow { people }), trouble: "", answer: true }, mut cmds)
+    let before = s.line_top(true)
+    s.news(.JamLine(jam_line(line, false, "", [])), mut cmds)
+    s.news(.JamAsked([("q0", "robin"), ("q1", "me"), ("q2", "gone")]), mut cmds)
+    assert s.jam_led() && s.jam_rows() == (3, 1) && s.line_top(true) == before + 4.0 * LINE_ROW + 88.0
+    // The card above the queue takes its room, and less when it is folded up.
+    let high = s.jam_room()
+    assert high > 0.0 && s.line_h() == s.main_h() - high
+    on(mut s, .JamFold, mut cmds)
+    assert s.jam_room() < high && s.jam_room() > 0.0
+    assert s.jam_by(s.jam.line[0]) == "Band • added by Robin" && s.jam_by(s.jam.line[1]) == "Band • added by you"
+    // Who has left has no name any more, and what goes on by itself nobody has added.
+    assert s.jam_by(s.jam.line[2]) == "Band" && s.jam_by(s.jam.line[3]) == "Band"
+    // The rows there are not ours to pull.
+    s.right = .Queue
+    assert s.spot_at(s.w - 40.0, before + 4.0) == .Nothing
+    s.news(.Jam { now: .None, trouble: "", answer: false }, mut cmds)
+    assert s.jam.line.is_empty() && !s.jam_led() && s.line_top(true) == before && s.jam_room() == 0.0
+}

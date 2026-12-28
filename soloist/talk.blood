@@ -41,7 +41,7 @@ pub fn Now.place(n: Now, wall_ms: i64) -> u64 {
 
 /// A song that comes next. Soloist names only the first few; the others have just their address.
 @derive(Eq)
-pub struct Entry { pub uri: str, pub name: str, pub by: str, pub ms: u64, pub queued: bool }
+pub struct Entry { pub uid: str = "", pub uri: str, pub name: str, pub by: str, pub album: str = "", pub cover: str = "", pub ms: u64, pub queued: bool }
 
 priv enum Heard { Auth(bool), Changed, Queue(Vec<Entry>), Refused(str), Nothing }
 
@@ -62,15 +62,20 @@ priv fn count(v: std.json.Value, path: str) -> u64 { if dig(v, path) is .Some(x)
 priv const NAME: str = "decorations/identity/name"
 priv fn creators(v: std.json.Value, at: str) -> str { std.text.join([text(v, "$at/decorations/creators/$i/entity/$NAME") for i in 0..count(v, "$at/decorations/creators")], ", ") }
 
+priv fn cover_of(v: std.json.Value, at: str) -> str {
+    let covers = "$at/decorations/visual_identity/cover"
+    let out: str = ""
+    for i in 0..count(v, covers) { if out.is_empty() || text(v, "$covers/$i/size") == "large" { out = text(v, "$covers/$i/url") } }
+    out
+}
+
 priv fn take_song(mut n: Now, v: std.json.Value) {
     n.uri = text(v, "item/uri")
     n.name = text(v, "item/$NAME")
     n.by = creators(v, "item")
     n.album = text(v, "item/decorations/parent/entity/$NAME")
     n.ms = whole(v, "item/decorations/playback/duration_ms")
-    n.cover = ""
-    let covers = "item/decorations/visual_identity/cover"
-    for i in 0..count(v, covers) { if n.cover.is_empty() || text(v, "$covers/$i/size") == "large" { n.cover = text(v, "$covers/$i/url") } }
+    n.cover = cover_of(v, "item")
 }
 priv fn take_status(mut n: Now, v: std.json.Value) { n.status = match text(v, "status") { "playing" => .Playing, "paused" => .Paused, "buffering" => .Buffering, _ => .Idle } }
 priv fn take_place(mut n: Now, v: std.json.Value) {
@@ -111,7 +116,7 @@ priv fn understand(message: [u8], mut n: Now) -> Heard {
         "options_changed" => take_options(mut n, v),
         "position_sync" => take_place(mut n, v),
         "queue_changed" => return .Queue([Entry {
-            uri: text(v, "upcoming/$i/item/uri"), name: text(v, "upcoming/$i/item/$NAME"), by: creators(v, "upcoming/$i/item"),
+            uid: text(v, "upcoming/$i/uid"), uri: text(v, "upcoming/$i/item/uri"), album: text(v, "upcoming/$i/item/decorations/parent/entity/$NAME"), cover: cover_of(v, "upcoming/$i/item"), name: text(v, "upcoming/$i/item/$NAME"), by: creators(v, "upcoming/$i/item"),
             ms: whole(v, "upcoming/$i/item/decorations/playback/duration_ms"), queued: text(v, "upcoming/$i/source") == "queue",
         } for i in 0..count(v, "upcoming")]),
         "error" => return .Refused(text(v, "message")),

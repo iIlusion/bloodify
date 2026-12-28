@@ -9,6 +9,8 @@ priv const JAM_LINK: str = "https://open.spotify.com/socialsession/"
 @derive(Eq)
 pub struct JamMember {
     pub id: str
+    /// Their user name, by which a song in the queue says who has put it there.
+    pub user: str = ""
     pub name: str
     /// The address of their picture, or "".
     pub picture: str = ""
@@ -75,7 +77,7 @@ priv fn read_jam(v: std.json.Value, user: str) -> Option<Jam> {
         let (who, name) = (text_at(v, "$list/$i/id"), text_at(v, "$list/$i/username"))
         let shown = either(v, "$list/$i/display_name", "$list/$i/displayName")
         let me = name == user || flag_at(v, "$list/$i/is_current_user") || flag_at(v, "$list/$i/isCurrentUser")
-        members.push(JamMember { id: who.clone(), name: if shown.is_empty() { name.clone() } else { shown }, picture: either(v, "$list/$i/image_url", "$list/$i/imageUrl"),
+        members.push(JamMember { id: who.clone(), user: name.clone(), name: if shown.is_empty() { name.clone() } else { shown }, picture: either(v, "$list/$i/image_url", "$list/$i/imageUrl"),
             is_host: if owner.is_empty() { me && mine } else { who == owner || name == owner }, is_me: me })
     }
     .Some(Jam { id, mine, link: if token.is_empty() { "" } else { "$JAM_LINK$token" }, members })

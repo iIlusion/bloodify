@@ -45,7 +45,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.adder is .Some(a) { draw_adder(mut v, look, s, a) }
         if s.palette is .Some(p) { draw_palette(mut v, look, s, p) }
         if s.solo.open { draw_solo(mut v, look, s) }
-        if s.dialog is .Some(d) { draw_dialog(mut v, s, d) }
+        if s.dialog is .Some(d) { draw_dialog(mut v, look, s, d) }
         if s.halt is .Some(h) { draw_halt(mut v, s, h) }
         draw_toasts(mut v, s)
         if s.drag is .Some(d) && d.live { draw_dragged(mut v, s, d) }

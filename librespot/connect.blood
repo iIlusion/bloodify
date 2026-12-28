@@ -30,6 +30,8 @@ pub struct Playing {
     pub repeat_one: bool = false
     /// The songs that come next.
     pub next: Vec<str> = []
+    /// Of those that somebody has put into the queue, the row's own name and the user name of who did.
+    pub asked: Vec<(str, str)> = []
 }
 
 /// What a device can be told.
@@ -92,7 +94,14 @@ priv fn read_playing(b: [u8]) -> Playing fails { Error } {
                 if o.n == 2 { p.repeat_all = o.value != 0 }
                 if o.n == 3 { p.repeat_one = o.value != 0 }
             },
-            20 => p.next.push(words(deep(d, [1], DOING_DEVICES)?)),
+            20 => {
+                p.next.push(words(deep(d, [1], DOING_DEVICES)?))
+                // What it says of the song are pairs of words.
+                for x in parts(d, DOING_DEVICES)? { if x.n == 3 {
+                    let pair = cut(d, x)
+                    if words(deep(pair, [1], DOING_DEVICES)?) == "queued_by" { p.asked.push((words(deep(d, [2], DOING_DEVICES)?), words(deep(pair, [2], DOING_DEVICES)?))) }
+                } }
+            },
             _ => {},
         }
     }
@@ -139,6 +148,9 @@ pub fn Session.elsewhere(s: Session) -> Option<Playing> {
     if s.live.cluster.active == s.device || s.live.cluster.active.is_empty() { return .None }
     s.live.cluster.playing.clone()
 }
+
+/// Of the rows that come next those that somebody has put there, and the user name of who did; also while no device plays.
+pub fn Session.asked(s: Session) -> Vec<(str, str)> { if s.live.cluster.playing is .Some(p) { p.asked.clone() } else { [] } }
 
 /// Shows this Mac in Spotify's list of devices under `name`; "" takes it out again. Other devices can then steer it:
 /// their wishes come as `Event.Told`.

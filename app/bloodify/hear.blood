@@ -154,6 +154,11 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.jam_go()
         }
         .Jam { now, trouble, answer } => s.jam_news(now, trouble, answer, mut cmds)
+        .JamLine(line) => if s.jam.now is .Some(_) {
+            s.jam.line = line
+            s.right_scroll = std.f32.min(s.right_scroll, s.line_most())
+        }
+        .JamAsked(asked) => s.jam.asked = asked
         .Pretend => {
             let p = pretend_state()
             s.lib = p.lib

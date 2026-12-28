@@ -154,3 +154,24 @@ test "a Jam is read in both spellings, and a message without people changes noth
     assert jam_update(std.json.Value.parse_bytes(std.bytes.of_str("{\"reason\":\"SESSION_MEMBER_PAUSE_CHANGED\",\"session\":{\"session_id\":\"s1\"}}"))?, "me") is .None
     assert jam_update(std.json.Value.parse_bytes(std.bytes.of_str("{\"reason\":\"SESSION_DELETED\"}"))?, "me") is .Some(.Jam(.None))
 }
+
+fn pair(k: str, x: str) -> Vec<u8> {
+    let e = proto.Writer.new()
+    e.string(1, k)
+    e.string(2, x)
+    e.finish()
+}
+
+test "who has put a song into the queue" {
+    let w = proto.Writer.new()
+    for (uri, uid, by) in [("spotify:track:a", "q0", "robin"), ("spotify:track:b", "c1", "")] {
+        let t = proto.Writer.new()
+        t.string(1, uri)
+        t.string(2, uid)
+        t.message(3, pair("provider", "queue"))
+        if !by.is_empty() { t.message(3, pair("queued_by", by)) }
+        w.message(20, t.finish())
+    }
+    let p = read_playing(w.finish())?
+    assert p.next == ["spotify:track:a", "spotify:track:b"] && p.asked == [("q0", "robin")]
+}

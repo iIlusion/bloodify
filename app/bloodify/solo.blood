@@ -63,6 +63,8 @@ priv linear struct Solo {
     /// In a Jam (`true`: ours) others choose songs too. `line` is what Soloist says comes next.
     jam: Option<bool> = .None
     line: Vec<soloist.Entry>
+    /// The whole of that was asked for.
+    asking: bool = false
     device: str = ""
     nth: u64 = 0
     turn: u64 = 1_000_000_000_000
@@ -273,6 +275,27 @@ priv fn Solo.is_others(p: Solo, n: soloist.Now) -> bool {
     chosen_by_others(n.uri, p.queued, p.line)
 }
 
+priv fn Solo.ask_line(mut p: Solo) needs { SoloWorld } {
+    if p.jam is .None { return }
+    p.asking = true
+    p.s.ask_queue()
+}
+
+/// More are not shown.
+priv const JAM_LINE: u64 = 60
+
+/// What the window shows of the Jam's queue. In our own Jam that is what was put into it, without the song that Bloodify
+/// itself has handed over or no longer wants: its own queue goes on after it.
+fn jam_line(line: Vec<soloist.Entry>, mine: bool, queued: str, stale: Vec<str>) -> Vec<JamSong> {
+    let out: Vec<JamSong> = []
+    for e in line {
+        if out.len() == JAM_LINE || mine && !e.queued { break }
+        if mine && (e.uri == queued || stale.contains(e.uri)) { continue }
+        out.push(JamSong { uid: e.uid.clone(), queued: e.queued, song: Song { uri: e.uri.clone(), name: e.name.clone(), by: e.by.clone(), album: e.album.clone(), cover: e.cover.clone(), ms: e.ms } })
+    }
+    out
+}
+
 /// What the player here calls a song that it was not asked for, until it is asked for one.
 priv const NOBODYS: u64 = 1 << 62
 
@@ -306,6 +329,7 @@ priv fn Solo.look(mut p: Solo, news: std.sync.Channel<News>, told: std.sync.Chan
                 new = true
                 match state {
                     .Ready { .. } => {
+                        p.ask_line()
                         // The order and the end of a list are ours to say.
                         if p.jam != .Some(false) {
                             p.s.shuffle(false)
@@ -330,7 +354,14 @@ priv fn Solo.look(mut p: Solo, news: std.sync.Channel<News>, told: std.sync.Chan
             }
             .Now(n) => p.heard_of(n, told)
             .Refused(why) => if !p.begun && !p.uri.is_empty() && p.on { let _ = told.try_send(.Failed { ticket: p.ticket, why: on_pc(why), passing: true, refused: .No }) }
-            .Queue(q) => p.line = q.clone()
+            .Queue(q) => {
+                p.line = q.clone()
+                // By itself it tells only the first ten.
+                if !p.asking && q.len() == 10 { p.ask_line() } else {
+                    p.asking = false
+                    if p.jam is .Some(mine) { let _ = news.try_send(.JamLine(jam_line(p.line, mine, p.queued, p.stale))) }
+                }
+            }
             .Missed(_) => {}
         }
     }
@@ -440,6 +471,7 @@ pub fn solo_on(silent: bool, config: soloist.Config, inbox: std.sync.Channel<ToS
                     // Who has just come in hears what plays already.
                     let n = p.s.now()
                     p.heard_of(n, told)
+                    if p.s.state() is .Ready { .. } { p.ask_line() }
                 }
                 .Queue(uri) => p.s.queue(uri)
                 // A song that somebody has put in goes first; without one it is for our own queue to say.

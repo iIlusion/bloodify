@@ -164,6 +164,8 @@ pub enum Msg {
     JamJoin
     JamLeave
     JamCopy
+    /// Its card beside the song is folded up, or opened again.
+    JamFold
     NewList
     NewListOf(Vec<u32>)
     AddSongs { list: str, songs: Vec<u32> }
@@ -622,6 +624,9 @@ pub enum News {
     PageOf(str)
     /// `answer` when it was asked for; otherwise it has changed at Spotify.
     Jam { now: Option<JamNow>, trouble: str, answer: bool }
+    /// What comes next in it, and of the rows that people have put there, by whom: a row's name and a user name.
+    JamLine(Vec<JamSong>)
+    JamAsked(Vec<(str, str)>)
     /// The made-up library, whole.
     Pretend
 }

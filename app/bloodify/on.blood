@@ -36,7 +36,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         s.solo_on_(m, mut cmds)
         return
     }
-    if m is .JamOpen | .JamStart | .JamText(_) | .JamJoin | .JamLeave | .JamCopy {
+    if m is .JamOpen | .JamStart | .JamText(_) | .JamJoin | .JamLeave | .JamCopy | .JamFold {
         s.jam_on(m, mut cmds)
         return
     }
@@ -398,7 +398,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .ClearSongs => s.asks.push(.Kept { clear: true })
         .Waited => s.waited()
         .SoloOpen | .SoloClose | .SoloGo | .SoloText(_) | .SoloDeaf | .SoloUse(_) | .SoloRekey | .SoloRemove | .SoloWaited => {}
-        .JamOpen | .JamStart | .JamText(_) | .JamJoin | .JamLeave | .JamCopy => {}
+        .JamOpen | .JamStart | .JamText(_) | .JamJoin | .JamLeave | .JamCopy | .JamFold => {}
         .HaltAgain => {
             s.halt = .None
             if s.play.trouble.is_empty() { return }

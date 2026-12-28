@@ -144,13 +144,13 @@ fn big_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: (move 
     v.on_key(.Escape, ui.Mods {}, .Close)
 }
 
-fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
+fn draw_dialog(mut v: ui.View<Msg>, look: Look, s: State, d: Dialog) {
     if d is .Credits {
         draw_credits(mut v, s)
         return
     }
     if d is .Jam {
-        draw_jam(mut v, s)
+        draw_jam(mut v, look, s)
         return
     }
     if d is .Keys {
