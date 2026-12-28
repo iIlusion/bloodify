@@ -381,6 +381,7 @@ fn note_told(x: bloodify.Told) needs { EngineLog } {
         .Unplugged => "the output is gone: paused"
         .Elsewhere(on) => if on { "played on elsewhere" } else { "paused elsewhere" }
         .Primed => "the last song waits ready"
+        .Guest { ticket, .. } => "playing ${named(ticket)} is what somebody in the Jam chose"
         .Thin(on) => if on { "the song doesn't come fast enough" } else { "the song comes again" }
     })
 }
