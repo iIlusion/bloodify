@@ -179,6 +179,10 @@ pub enum Msg {
     AddFolder
     /// The folder with the person's own visuals, in the Finder.
     OwnVisuals
+    /// A link of Spotify's, from the browser or put into the search.
+    OpenLink(str)
+    /// Windows is to open such links with Bloodify.
+    TakeLinks
     /// Takes the kept songs off the disk.
     ClearSongs
     DropFolder(u64)
@@ -522,6 +526,8 @@ pub struct State {
     pub asks: Vec<Ask> = []
     pub orders: Vec<Order> = []
     pub wishes: Vec<Wish> = []
+    /// A link that came before the sign-in was through.
+    pub link: str = ""
     /// A song that was pressed and may be played next moment.
     pub warm: str = ""
     /// How long the last song took from the click to the first sound, in ms.
@@ -567,6 +573,8 @@ pub enum Ask {
     TakeBack { ticket: u64, of: u64 }
     Folders(Vec<str>)
     Radio(str)
+    /// The page that this song or episode is on.
+    PageOf(str)
     /// Whether Spotify gives this account song keys, when there is nothing else to do.
     TryKeys
     /// How much the kept songs take, after clearing them or not.
@@ -610,6 +618,8 @@ pub enum News {
     Solo { state: SoloState, hears: Hears }
     SoloKeyBad
     SoloDevice(str)
+    /// Where a song lies that was asked for by its address, or "".
+    PageOf(str)
     /// `answer` when it was asked for; otherwise it has changed at Spotify.
     Jam { now: Option<JamNow>, trouble: str, answer: bool }
     /// The made-up library, whole.
@@ -651,6 +661,6 @@ pub enum Order {
 
 /// For macOS.
 @derive(Eq)
-pub enum Wish { Fullscreen, Copy(str), Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details,
+pub enum Wish { Fullscreen, Copy(str), Folder, Links, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details,
     /// The clipboard is looked at once, for a key.
     PasteKey, WatchKey }

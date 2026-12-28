@@ -147,6 +147,13 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
                 icon(mut v, s.way(), "x", "xmark", "Remove the folder", 28.0, 11.0, DIM, .DropFolder(i))
             }
         }
+        if std.os.target() is .Windows {
+            v.rect("l7", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+            v.row("links", ui.Box { h: px(68.0), align: .Center }) { v =>
+                setting(mut v, "s", "Spotify's links", "Songs, lists and Jams from the browser open here, once you choose Bloodify for them in Windows")
+                pill(mut v, "b", "Choose", "", false, .TakeLinks)
+            }
+        }
         v.rect("l5", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
         v.row("kept", ui.Box { h: px(68.0), align: .Center }) { v =>
             let mb = if s.kept is .Some(n) { "${count((n + 500_000) / 1_000_000)} MB now" } else { "looking" }

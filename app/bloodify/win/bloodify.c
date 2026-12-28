@@ -67,7 +67,7 @@ typedef struct { int32_t what; double value; } Said;
 static SRWLOCK g_lock = SRWLOCK_INIT;
 static Said g_said[64];
 static uint32_t g_head, g_tail;
-static wchar_t *g_paths[64]; // of the folders chosen, in step with the 40s in `g_said`
+static wchar_t *g_paths[64]; // of the folders chosen and the links to open, in step with the 40s and 44s in `g_said`
 static uint32_t g_path_head, g_path_tail;
 
 static void say(int32_t what, double value) {
@@ -83,6 +83,14 @@ int32_t bl_next(double *value) {
     ReleaseSRWLockExclusive(&g_lock);
     if (s.what) *value = s.value;
     return s.what;
+}
+// The same with words, which it takes: they come from CoTaskMemAlloc.
+static void say_with(int32_t what, wchar_t *p) {
+    AcquireSRWLockExclusive(&g_lock);
+    bool room = g_path_tail - g_path_head < 64 && g_tail - g_head < 64;
+    if (room) g_paths[g_path_tail++ % 64] = p;
+    ReleaseSRWLockExclusive(&g_lock);
+    if (room) say(what, 0); else CoTaskMemFree(p);
 }
 uint64_t bl_path(uint8_t *out, size_t room) {
     AcquireSRWLockExclusive(&g_lock);
@@ -113,11 +121,7 @@ static DWORD WINAPI choose(void *arg) {
         if (SUCCEEDED(all->lpVtbl->GetItemAt(all, i, &x))) x->lpVtbl->GetDisplayName(x, SIGDN_FILESYSPATH, &p);
         LET_GO(x);
         if (!p) continue;
-        AcquireSRWLockExclusive(&g_lock);
-        bool room = g_path_tail - g_path_head < 64 && g_tail - g_head < 64;
-        if (room) g_paths[g_path_tail++ % 64] = p;
-        ReleaseSRWLockExclusive(&g_lock);
-        if (room) say(40, 0); else CoTaskMemFree(p);
+        say_with(40, p);
     }
     LET_GO(all);
     LET_GO(d);
@@ -330,7 +334,9 @@ static void take_place(void) {
     CloseHandle(f);
     if (n != sizeof p || p.length != sizeof p) return;
     // A screen that is gone: Windows brings the window back onto one that is there.
-    p.showCmd = p.showCmd == SW_SHOWMAXIMIZED ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+    // Closed while it was put away: it comes back as it was before that.
+    bool large = p.showCmd == SW_SHOWMAXIMIZED || (p.showCmd == SW_SHOWMINIMIZED && p.flags & WPF_RESTORETOMAXIMIZED);
+    p.showCmd = large ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
     p.flags = 0;
     // Twice: on the way to a screen of another scale the toolkit makes the window as much larger or smaller, and the next
     // start would do it again.
@@ -342,8 +348,58 @@ static void take_place(void) {
 static DWORD g_copies;
 
 #define WAKE_TIMER 0xB100D
+// ---- Spotify's links, `spotify:..`: Windows starts us with one once the person has chosen us for them
+
+#define LINK_MOST 2000
+#define LINK_MARK 0x626c6e6b
+// Anybody may send one, a web page too. It opens a page or a question here and does nothing by itself.
+static bool is_link(const wchar_t *p, size_t n) { return n > 8 && n <= LINK_MOST && !_wcsnicmp(p, L"spotify:", 8); }
+// The one that we were started with, or NULL. For LocalFree.
+static wchar_t *link_given(void) {
+    int n = 0;
+    wchar_t *out = NULL, **all = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (all && n == 2 && is_link(all[1], wcslen(all[1]))) out = StrDupW(all[1]);
+    LocalFree(all);
+    return out;
+}
+static void take_link(const wchar_t *p, size_t n) {
+    if (!is_link(p, n)) return;
+    wchar_t *mine = CoTaskMemAlloc((n + 1) * sizeof *mine);
+    if (!mine) return;
+    memcpy(mine, p, n * sizeof *mine);
+    mine[n] = 0;
+    say_with(44, mine);
+}
+static bool put_key(const wchar_t *key, const wchar_t *name, const wchar_t *value) {
+    return !SHSetValueW(HKEY_CURRENT_USER, key, name, REG_SZ, value, (DWORD)((wcslen(value) + 1) * sizeof *value));
+}
+// Names us to Windows as one that can open them, and shows where the person chooses: no program may choose that itself.
+void bl_links(void) {
+    wchar_t at[MAX_PATH], run[MAX_PATH + 16], icon[MAX_PATH + 16];
+    DWORD n = GetModuleFileNameW(NULL, at, MAX_PATH);
+    if (!n || n == MAX_PATH) return;
+    swprintf_s(run, MAX_PATH + 16, L"\"%ls\" \"%%1\"", at);
+    swprintf_s(icon, MAX_PATH + 16, L"\"%ls\",0", at);
+    if (put_key(L"Software\\Classes\\Bloodify.Link", NULL, L"Bloodify") &&
+        put_key(L"Software\\Classes\\Bloodify.Link", L"URL Protocol", L"") &&
+        put_key(L"Software\\Classes\\Bloodify.Link\\DefaultIcon", NULL, icon) &&
+        put_key(L"Software\\Classes\\Bloodify.Link\\shell\\open\\command", NULL, run) &&
+        put_key(L"Software\\Bloodify\\Capabilities", L"ApplicationName", L"Bloodify") &&
+        put_key(L"Software\\Bloodify\\Capabilities", L"ApplicationDescription", L"Plays your Spotify library and the songs on your PC") &&
+        put_key(L"Software\\Bloodify\\Capabilities", L"ApplicationIcon", icon) &&
+        put_key(L"Software\\Bloodify\\Capabilities\\UrlAssociations", L"spotify", L"Bloodify.Link") &&
+        put_key(L"Software\\RegisteredApplications", L"Bloodify", L"Software\\Bloodify\\Capabilities")) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+    ShellExecuteW(NULL, L"open", L"ms-settings:defaultapps?registeredAppUser=Bloodify", NULL, NULL, SW_SHOWNORMAL);
+}
+
 static LRESULT CALLBACK beside(HWND w, UINT m, WPARAM a, LPARAM b, UINT_PTR id, DWORD_PTR data) {
     (void)id; (void)data;
+    if (m == WM_COPYDATA) {
+        const COPYDATASTRUCT *c = (const COPYDATASTRUCT *)b;
+        if (c->dwData != LINK_MARK) return DefSubclassProc(w, m, a, b);
+        take_link(c->lpData, c->cbData / sizeof(wchar_t));
+        return TRUE;
+    }
     if (m == WM_RBUTTONDOWN || m == WM_RBUTTONUP) {
         // The toolkit leaves the right button alone. Here it goes the way of the left one: 4 is down, 5 is up, the place in
         // sixteenths of a point, the button from bit 16 on.
@@ -379,6 +435,9 @@ int32_t bl_setup(uint64_t host) {
     take_place();
     vd_window(g_window);
     take_media_keys();
+    wchar_t *link = link_given();
+    if (link) take_link(link, wcslen(link));
+    LocalFree(link);
     return 1;
 }
 
@@ -389,6 +448,12 @@ int32_t bl_alone(void) {
     if (!w) return 0;
     if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
     SetForegroundWindow(w);
+    wchar_t *link = link_given();
+    if (link) {
+        COPYDATASTRUCT c = { LINK_MARK, (DWORD)(wcslen(link) * sizeof *link), link };
+        SendMessageTimeoutW(w, WM_COPYDATA, 0, (LPARAM)&c, SMTO_ABORTIFHUNG, 3000, NULL);
+    }
+    LocalFree(link);
     return 0;
 }
 

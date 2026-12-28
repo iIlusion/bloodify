@@ -43,6 +43,10 @@ priv fn is_letter(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'A' && c <= '
 
 /// Spotify's apps also share a short link, which leads to the long one.
 priv const SHORT_LINK: str = "https://spotify.link/"
+
+/// Whether `text` looks like a link to a Jam. A short one may lead to something else: that shows when it is opened.
+pub fn is_jam_link(text: str) -> bool { jam_token(text) is .Some(_) || text.trim().starts_with(SHORT_LINK) && text.trim().len() > SHORT_LINK.len() }
+
 priv fn token_of(link: str) -> str needs { World } fails { Error } {
     if jam_token(link) is .Some(t) { return t.clone() }
     if link.starts_with(SHORT_LINK) {

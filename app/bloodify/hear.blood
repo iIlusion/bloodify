@@ -32,6 +32,8 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.guest = false
             s.no_entry = ""
             s.offline = false
+            let link = std.mem.replace(mut s.link, "")
+            if !link.is_empty() { s.open_link(link, mut cmds) }
         }
         .SignedOut => if s.guest { s.who = .Guest } else {
             // Songs of this Mac stay: they are read again.
@@ -143,6 +145,8 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.looks.rev += 1
             s.looks.at = s.looks.all.find_index({ x => x.id == was }) ?? 0
         }
+        // Another link may have opened a window since.
+        .PageOf(uri) => if s.dialog is .Some(_) {} else if uri.is_empty() { s.say("Bloodify can't open this link", .Plain, mut cmds) } else { s.go(.List(uri)) }
         .SoloDevice(device) => {
             s.solo.device = device
             // Spotify doesn't tell of a Jam of ours while its device is away: after a new start it is looked for once more.

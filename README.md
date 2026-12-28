@@ -27,7 +27,7 @@ Bloodify finds out as you sign in, says so, and offers another way: **Settings â
 
 It needs Premium, takes some more memory, and Spotify may refuse single accounts there too. Spotify's own app is needed for step 3 only: afterwards it can stay closed.
 
-With Soloist there is a **Jam** too: the button with the two people starts one and copies its link, or joins somebody else's by theirs. All hear the same songs and can put some in. Those go first, then your own queue goes on.
+With Soloist there is a **Jam** too: the button with the two people starts one and copies its link, or joins somebody else's by theirs. A link pasted into the search opens it as well. All hear the same songs and can put some in. Those go first, then your own queue goes on.
 
 ## Install
 
@@ -124,12 +124,14 @@ You need Xcode and Blood 0.0.23 ([how to install Blood](https://blood-lang.org))
 You need Windows 11 on an x86-64 processor with AVX2 (nobody has tried Windows 10), Blood 0.0.23, LLVM's `clang` and `lld-link`, and the C++ build tools of Visual Studio.
 
     powershell -ExecutionPolicy Bypass -File app\bloodify\build.ps1      # makes out\Bloodify\Bloodify.exe
+    powershell -ExecutionPolicy Bypass -File app\bloodify\release.ps1    # packs a zip and an installer into out\release; needs Inno Setup 6
 
 It does what it does on the Mac, with Ctrl for âŒ˜ and F11 for full screen. Some things differ:
 
 - The sign-in and Soloist's key are in `%LOCALAPPDATA%\Bloodify`, enciphered for your Windows account; so is everything else it keeps.
 - Songs from folders: MP3, AAC and ALAC (`.m4a`), FLAC and WAV; not `.aac`, AIFF and CAF.
 - Soloist needs no permission to be heard. While Bloodify plays its sound, Windows' volume mixer has it at nearly nothing: that is meant so.
+- Spotify's links (songs, lists, Jams) can open Bloodify from the browser. The installer has a tick for it, and the settings a button; Windows then asks which program to use.
 - There is no menu bar, and closing the window ends Bloodify: the music doesn't go on without it.
 - On battery the visualizer is drawn by the graphics chip of the screen it is on, so that a laptop's strong one can sleep.
 
