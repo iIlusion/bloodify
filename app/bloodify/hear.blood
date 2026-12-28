@@ -92,7 +92,7 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             if s.queue.from == uri { s.queue.lengthen([r.song for r in new]) }
             s.list_here(uri, mut cmds)
         }
-        .Shelf { of, shelf } => s.lib.shelved(of, shelf)
+        .Shelf { of, shelf } => if of.starts_with(SECTION) { for x in mut s.home { if x.uri == of && shelf.cards.len() > x.cards.len() { x.cards = without_liked(shelf.cards) } } } else { s.lib.shelved(of, shelf) }
         .ListFailed { uri, why } => {
             if s.when_here is .Some((u, _)) && u == uri { s.when_here = .None }
             if !uri.is_empty() && s.place.key() == uri && s.lib.list(uri) is .None {
@@ -100,9 +100,15 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
                 s.no_list_why = why
             } else { s.say(why, .Grave, mut cmds) }
         }
-        .Home { recent, shelves } => {
+        .Home { recent, shelves, chips, part } => {
+            s.home_asked_ms = s.today_ms
             s.recent = without_liked(recent)
-            s.home = [Shelf { name: x.name.clone(), cards: without_liked(x.cards) } for x in shelves]
+            // The page may show all of a shelf just now, which isn't to become shorter.
+            let open = if s.open_shelf() is .Some(x) { x.to_owned() } else { Shelf { name: "" } }
+            s.home = [if !x.uri.is_empty() && x.uri == open.uri { open.clone() } else { Shelf { cards: without_liked(x.cards), ..x.clone() } } for x in shelves]
+            s.home_chips = chips
+            if s.home_part != part { s.scroll.insert("home", 0.0) }
+            s.home_part = part
         }
         .Found { text, songs: xs, shelves, trouble } => {
             if text != s.query.trim() { return }

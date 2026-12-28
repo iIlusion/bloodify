@@ -60,7 +60,7 @@ pub struct Saved {
 pub struct Standing { pub uri: str = "", pub at_ms: u64 = 0, pub place_in: u64 = 0, pub from: str = "", pub volume: f64 = 0.85 }
 
 @derive(std.Json)
-pub struct Kept { pub songs: Vec<Song>, pub side: Vec<Side>, pub lists: Vec<List>, pub home: Vec<Shelf>, pub recent: Vec<Card> }
+pub struct Kept { pub songs: Vec<Song>, pub side: Vec<Side>, pub lists: Vec<List>, pub home: Vec<Shelf>, pub recent: Vec<Card>, pub chips: Vec<Card> = [], pub part: str = "" }
 
 pub fn State.saved(s: State) -> Saved {
     let x = Saved {
@@ -132,13 +132,13 @@ pub fn State.restore(mut s: State, x: Saved) {
         for u in x.mine { if s.lib.songs.find(u) is .Some(k) { s.queue.add([k]) } }
         s.play = Play { song: .Some(n), at_ms: x.at_ms }
     }
-    s.place = match x.place { "home" => .Home, "search" => .Home, "settings" => .Home, "equalizer" => .Home, u => { let part = u.split("|")
+    s.place = match x.place { "home" => .Home, "search" => .Home, "settings" => .Home, "equalizer" => .Home, u => if u.starts_with("shelf|$SECTION") { .Home } else { let part = u.split("|")
         .List(if part.len() > 2 && part[0] == "shelf" { part[1].clone() } else if u.starts_with(LIKED_BY) { u.replace(LIKED_BY, "") } else { u.clone() }) } }
 }
 
 /// The library for the next start. Long lists keep their first two thousand songs: the rest comes with the refresh.
 pub fn State.kept(s: State) -> Kept {
-    let k = Kept { songs: [], side: [x.clone() for x in s.lib.side if !x.uri.starts_with("bloodify:new")], lists: [], home: s.home.clone(), recent: s.recent.clone() }
+    let k = Kept { songs: [], side: [x.clone() for x in s.lib.side if !x.uri.starts_with("bloodify:new")], lists: [], home: [Shelf { cards: x.cards.slice(0, std.num.min(x.cards.len(), 20)), ..x.clone() } for x in s.home], recent: s.recent.clone(), chips: [Card { uri: c.0.clone(), name: c.1.clone() } for c in s.home_chips], part: s.home_part.clone() }
     let at: Map<u32, u32> = Map.new()
     // The ones opened last stand last, there as here.
     let all = [u.clone() for u in s.lib.lists.keys() if !s.seen.contains(u)]
@@ -170,6 +170,8 @@ pub fn State.recall(mut s: State, k: Kept) {
     s.asks = []
     s.home = k.home.clone()
     s.recent = without_liked(k.recent)
+    s.home_chips = [(c.uri.clone(), c.name.clone()) for c in k.chips]
+    s.home_part = k.part.clone()
 }
 
 /// After a crash: goes on from the last place that was written down, as far as the queue from before knows the song.

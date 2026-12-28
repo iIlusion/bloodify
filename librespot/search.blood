@@ -186,25 +186,117 @@ priv const MADE_FOR_YOU: str = "spotify:section:0JQ5DAUnp4wcj0bCb3wh3S"
 /// Spotify's DJ is no playlist that anyone else can play.
 priv const THE_DJ: str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq"
 
+/// A shelf of Spotify's home page; by `uri` all of it can be asked for.
+pub struct HomeShelf {
+    pub uri: str
+    pub name: str
+    pub about: str = ""
+    /// The artist it is about, if it is about one; then `about` are the words before their name.
+    pub artist: Option<Card> = .None
+    pub cards: Vec<Card>
+}
+
+/// Spotify's home page: the parts it can be narrowed to, an address and a word each, the tiles at its top, and the shelves.
+pub struct HomePage {
+    pub parts: Vec<(str, str)> = []
+    pub tiles: Vec<Card> = []
+    pub shelves: Vec<HomeShelf> = []
+}
+
+/// The zone by whose clock Spotify chooses what fits the hour, by the name it knows.
+/// shortcut: whole hours from 11 behind to 12 ahead of UTC, until the system tells us the name of its zone.
+priv fn time_zone() -> str needs { std.sys.Clock } {
+    let now = std.time.wall_ns()
+    if (try std.time.local(std.time.Timestamp { ns: now })).ok() is .Some(z) { zone_of(z.time.hour.to_i64() - now / 3_600_000_000_000 % 24) } else { "UTC" }
+}
+
+/// `ahead`: the hour here less the one of UTC, which may lie on the day before or after. The names count the other way round.
+priv fn zone_of(ahead: i64) -> str {
+    let h = if ahead > 12 { ahead - 24 } else if ahead < -11 { ahead + 24 } else { ahead }
+    if h == 0 { "UTC" } else if h > 0 { "Etc/GMT-$h" } else { "Etc/GMT+${0 - h}" }
+}
+
+/// Spotify's home page as its own apps show it, or the `part` of it behind one of its chips.
+pub fn Session.home_page(mut s: Session, part: str) -> HomePage needs { World } fails { Error } {
+    let doing = "reading Spotify's home page"
+    let mark = std.enc.hex_str(random(16)?)
+    read_home(graph(mut s, "home", "{\"includeHomeChapterVideoCards\":false,\"homeEndUserIntegration\":\"INTEGRATION_WEB_PLAYER\",\"timeZone\":\"${time_zone()}\",\"sp_t\":\"$mark\",\"facet\":${quoted(part)},\"sectionItemsLimit\":10,\"includeEpisodeContentRatingsV2\":false}", doing)?)
+}
+
+priv fn read_home(v: std.json.Value) -> HomePage {
+    let h = HomePage {}
+    for i in 0..count_at(v, "data/home/homeChips") {
+        let c = (text_at(v, "data/home/homeChips/$i/id"), text_at(v, "data/home/homeChips/$i/label/transformedLabel"))
+        // Audiobooks are nothing we can play.
+        if !c.0.is_empty() && !c.1.is_empty() && c.0 != "audiobooks-chip" { h.parts.push(c) }
+    }
+    let all = "data/home/sectionContainer/sections/items"
+    for i in 0..count_at(v, all) {
+        let .Some(x) = dig(v, "$all/$i") else { continue }
+        let cards = home_cards(x)
+        if text_at(x, "data/__typename") == "HomeShortsSectionData" { h.tiles = cards } else {
+            let name = text_at(x, "data/title/transformedLabel")
+            if cards.is_empty() || name.is_empty() { continue }
+            let f = HomeShelf { uri: text_at(x, "uri"), name, about: text_at(x, "data/subtitle/transformedLabel"), cards }
+            if dig(x, "data/headerEntity/data") is .Some(d) && uri_at(d, "uri") is .Some(u) && u.kind is .Artist {
+                f.artist = .Some(Card { uri: u, name: text_at(d, "profile/name"), covers: pictures_at(d, "visuals/avatarImage/sources") })
+                f.about = text_at(x, "data/title/translatedBaseText").replace("{0}", "").trim()
+            }
+            // Podcasts come one by one, each with a title over it, which are the same few.
+            if f.cards.len() == 1 && h.shelves.find_index({ o => o.name == f.name }) is .Some(k) { h.shelves[k].cards.push(f.cards[0].clone()) } else { h.shelves.push(f) }
+        }
+    }
+    h
+}
+
+/// Everything on a shelf of Spotify's home page.
+pub fn Session.home_section(mut s: Session, uri: str) -> Vec<Card> needs { World } fails { Error } {
+    let out: Vec<Card> = []
+    // It wants a token that web pages carry; any number of that form serves.
+    let mark = std.enc.hex_str(random(16)?)
+    for page in 0u64..5 {
+        let v = graph(mut s, "homeSection", "{\"uri\":${quoted(uri)},\"timeZone\":\"${time_zone()}\",\"sp_t\":\"$mark\",\"country\":${quoted(s.account.country)},\"sectionItemsOffset\":${page * 20},\"sectionItemsLimit\":20}", "reading a shelf of the home page")?
+        let .Some(x) = dig(v, "data/homeSections/sections/0") else { break }
+        for c in home_cards(x) { out.push(c.clone()) }
+        if count_at(x, "sectionItems/items") == 0 || number_at(x, "sectionItems/totalCount") <= (page + 1) * 20 { break }
+    }
+    out
+}
+
+/// The things on a shelf, worded as Spotify words them there. What has no page of its own here is left out.
+priv fn home_cards(x: std.json.Value) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for i in 0..count_at(x, "sectionItems/items") {
+        let .Some(d) = dig(x, "sectionItems/items/$i/content/data") else { continue }
+        let .Some(uri) = uri_at(d, "uri") else { continue }
+        match uri.kind {
+            .Playlist => if graph_playlist(d) is .Some(c) && uri.text() != THE_DJ { out.push(Card { note: plain(c.note), by: if c.note.is_empty() { "By ${c.by}" } else { "" }, ..c }) }
+            .Album => out.push(Card { uri, name: text_at(d, "name"), by: std.text.join(names_at(d, "artists/items", "profile/name"), ", "), covers: pictures_at(d, "coverArt/sources") })
+            .Artist => out.push(Card { uri, name: text_at(d, "profile/name"), covers: pictures_at(d, "visuals/avatarImage/sources") })
+            .Show => out.push(Card { uri, name: text_at(d, "name"), by: text_at(d, "publisher/name"), covers: pictures_at(d, "coverArt/sources") })
+            .Episode => out.push(Card { uri, name: text_at(d, "name").trim(), by: text_at(d, "podcastV2/data/name"), note: minutes(number_at(d, "duration/totalMilliseconds")), covers: pictures_at(d, "coverArt/sources") })
+            .Track => {}
+        }
+    }
+    out
+}
+
+/// Words without the links and signs of a web page that playlists carry in their descriptions.
+priv fn plain(x: str) -> str {
+    let out = ""
+    let inside = false
+    for c in x.chars() { if c == '<' { inside = true } else if c == '>' && inside { inside = false } else if !inside { out.push_char(c) } }
+    for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&#x27;", "'"), ("&#x2F;", "/"), ("\n", " "), ("&amp;", "&")] { out = out.replace(a, b) }
+    out.trim()
+}
+
 /// Discover Weekly, Release Radar, Daily Mixes and the like. If Spotify's own shelf can not be read, those of them
 /// that are in the library, and what a search by their names brings.
 pub fn Session.made_for_you(mut s: Session) -> Vec<Card> needs { World } fails { Error } {
     let doing = "reading what is made for you"
     if !(s.config.route is .WebApi) {
         try {
-            let out: Vec<Card> = []
-            // It wants a token that web pages carry; any number of that form serves.
-            let mark = std.enc.hex_str(random(16)?)
-            for page in 0u64..5 {
-                let v = graph(mut s, "homeSection", "{\"uri\":\"$MADE_FOR_YOU\",\"timeZone\":\"UTC\",\"sp_t\":\"$mark\",\"country\":${quoted(s.account.country)},\"sectionItemsOffset\":${page * 20},\"sectionItemsLimit\":20}", doing)?
-                let items = "data/homeSections/sections/0/sectionItems/items"
-                let n = count_at(v, items)
-                for i in 0..n {
-                    let .Some(d) = dig(v, "$items/$i/content/data") else { continue }
-                    if graph_playlist(d) is .Some(c) { if c.uri.text() != THE_DJ { out.push(c) } }
-                }
-                if n == 0 || number_at(v, "data/homeSections/sections/0/sectionItems/totalCount") <= (page + 1) * 20 { break }
-            }
+            let out = s.home_section(MADE_FOR_YOU)?
             if !out.is_empty() { return out }
         } catch { e => Journal.note("another way: ${e.message()}") }
     }

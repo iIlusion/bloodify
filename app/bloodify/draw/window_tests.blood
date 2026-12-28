@@ -439,10 +439,42 @@ test "Spotify's mirror of the Liked Songs doesn't stand beside them" {
     let twin = Card { uri: "spotify:playlist:37i9mirror", name: "Liked Songs", cover: "https://misc.scdn.co/liked-songs/liked-songs-300.png" }
     let own = Card { uri: "spotify:playlist:mine", name: "Liked Songs", cover: "https://i.scdn.co/image/ab" }
     let ours = Card { uri: LIKED, name: "Liked Songs", cover: LIKED }
-    s.news(.Home { recent: [ours.clone(), twin.clone(), own], shelves: [Shelf { name: "For you", cards: [twin.clone()] }] }, mut cmds)
+    s.news(.Home { recent: [ours.clone(), twin.clone(), own], shelves: [Shelf { name: "For you", cards: [twin.clone()] }], chips: [], part: "" }, mut cmds)
     assert [c.uri.clone() for c in s.recent] == [LIKED.clone(), "spotify:playlist:mine"] && s.home[0].cards.is_empty()
     s.side_here([Side { uri: twin.uri.clone(), name: "Liked Songs", cover: twin.cover.clone() }])
     assert !s.lib.side.any({ x => x.uri == twin.uri }) && s.lib.side.any({ x => x.uri == LIKED })
+}
+
+test "Home's chips and all of a shelf" {
+    let s = pretend_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.asks = []
+    on(mut s, .HomePart("music-chip"), mut cmds)
+    assert s.asks[0] is .Home(p) && p == "music-chip"
+    // What was pressed shows once it is there.
+    assert s.home_part.is_empty()
+    let one = Card { uri: "spotify:album:a", name: "A" }
+    let two = Card { uri: "spotify:album:b", name: "B" }
+    let at = "${SECTION}x"
+    let part = News.Home { recent: [], shelves: [Shelf { name: "New", cards: [one.clone()], uri: at.clone() }], chips: [("music-chip", "Music")], part: "music-chip" }
+    s.news(part.clone(), mut cmds)
+    assert s.home_part == "music-chip" && s.home.len() == 1
+    s.asks = []
+    on(mut s, .Go(.Shelf { of: at.clone(), name: "New" }), mut cmds)
+    assert s.asks[0] is .Shelf { of, .. } && of == at
+    s.news(.Shelf { of: at.clone(), shelf: Shelf { name: "New", cards: [one.clone(), two.clone()], uri: at.clone() } }, mut cmds)
+    assert s.open_shelf() is .Some(x) && x.cards.len() == 2
+    // Home comes anew meanwhile: the open shelf keeps all of it.
+    s.news(part.clone(), mut cmds)
+    assert s.open_shelf() is .Some(x) && x.cards.len() == 2
+    // The next start has no use for a shelf's page: its address may be gone.
+    let t = State {}
+    t.restore(s.saved())
+    assert t.place is .Home
+    t.recall(s.kept())
+    assert t.home_part == "music-chip" && t.home_chips == [("music-chip", "Music")] && t.home[0].cards.len() == 2
+    // What was written down before there were chips still opens.
+    assert (try std.json.decode<Kept>("{\"songs\":[],\"side\":[],\"lists\":[],\"home\":[{\"name\":\"New\",\"cards\":[]}],\"recent\":[]}")).ok() is .Some(_)
 }
 
 test "the strip around the search field moves the window, the field doesn't" {

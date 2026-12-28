@@ -71,7 +71,7 @@ pub struct Row { pub song: u32, pub mark: str = "", pub added_ms: i64 = 0 }
 pub struct Card { pub uri: str, pub name: str = "", pub by: str = "", pub note: str = "", pub cover: str = "" }
 
 @derive(Copy)
-pub enum Sort { Playlist, Album, Artist, Show, Liked, Local, Radio }
+pub enum Sort { Playlist, Album, Artist, Show, Episode, Liked, Local, Radio }
 
 pub fn sort_of(uri: str) -> Sort {
     if uri == LIKED || uri.starts_with(LIKED_BY) { return .Liked }
@@ -79,6 +79,7 @@ pub fn sort_of(uri: str) -> Sort {
     if uri.starts_with("spotify:album:") { return .Album }
     if uri.starts_with("spotify:artist:") { return .Artist }
     if uri.starts_with("spotify:show:") { return .Show }
+    if uri.starts_with("spotify:episode:") { return .Episode }
     if uri.starts_with("bloodify:radio:") { return .Radio }
     .Playlist
 }
@@ -118,7 +119,16 @@ pub struct List {
 }
 
 @derive(Eq, std.Json, bind.Pack)
-pub struct Shelf { pub name: str, pub cards: Vec<Card> = [] }
+pub struct Shelf {
+    pub name: str
+    pub cards: Vec<Card> = []
+    /// On Home: Spotify's address of it, by which all of it can be asked for.
+    pub uri: str = ""
+    /// Small words with the name, and the artist it is about.
+    pub about: str = ""
+    pub artist: Card = Card { uri: "" }
+}
+pub const SECTION: str = "spotify:section:"
 
 /// A line of a song's credits: the name of a group, or someone in it and what they did.
 @derive(Eq, bind.Pack)

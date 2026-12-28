@@ -5,7 +5,8 @@ namespace librespot
 
 /// Looked up on 26 December 2026: (1) in open.spotify.com's own page, (2) in SpotifyScraper of June 2026,
 /// (3) in Spotifast of December 2026. The ones with a name are tried in this order.
-priv const QUERIES: [(str, str); 12] = [
+priv const QUERIES: [(str, str); 13] = [
+    ("home", "b15801631eddd11480e2ffff75f2e7e68678c3f2fa4e9893829ee6b7dff1ff0b"), // 1, on 28 December
     ("queryTrackCreditsGroupedModal", "c5ac6204bd7548b8c191923166af82bd119ae3ac6d775354d56ed0dbe54bba3d"), // 1, on 28 December
     ("searchDesktop", "eff59fa0a3d026b88b56fddbcf4bdfa16a186b8175a5c1a358c072e053c2e5b0"), // 2
     ("homeSection", "eb3fba2d388cf4fc4d696b1757a58584e9538a3b515ea742e9cc9465807340be"), // 3

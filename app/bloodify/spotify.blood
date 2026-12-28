@@ -511,17 +511,22 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
         .Library => {
             try { d.side(mut s, news)? } catch { e => { let _ = news.try_send(.ListFailed { uri: "", why: say_error(e) }) } }
             d.pending.push(.Ask(.List(LIKED)))
-            d.pending.push(.Ask(.Home))
+            d.pending.push(.Ask(.Home("")))
         }
         .Side => try { d.side(mut s, news)? } catch { e => passed_over(e) }
         .Dress(us) => for u in us { d.want_dress(u) }
-        .Home => d.home(mut s, news)
+        .Home(part) => d.home(mut s, part, news)
         .List(uri) => {
             let real = d.names.get_cloned(uri) ?? uri.clone()
             if real.starts_with("bloodify:new:") || real == LOCAL || real.starts_with(LIKED_BY) { return }
             try { d.list(mut s, real, news)? } catch { e => { let _ = news.try_send(.ListFailed { uri: uri.clone(), why: say_error(e) }) } }
         }
         .Shelf { of, name } => try {
+            if of.starts_with(SECTION) {
+                let cards = [card_of(c) for c in s.home_section(of)?]
+                if !cards.is_empty() { let _ = news.try_send(.Shelf { of: of.clone(), shelf: Shelf { name: name.clone(), cards, uri: of.clone() } }) }
+                return
+            }
             let a = s.artist(librespot.Uri.parse(of)?)?
             let us = match name { "Albums" => a.albums, "Singles and EPs" => a.singles, "Appears on" => a.appears_on, _ => return }
             let cards = Desk.album_cards(mut s, us, 400)
@@ -738,23 +743,36 @@ priv fn Desk.covers_of(d: Desk, p: librespot.Playlist) -> Option<Vec<str>> {
     .Some(out)
 }
 
-/// Home comes in pieces, so that a slow one holds up none of the others.
-priv fn Desk.home(mut d: Desk, mut s: librespot.Session, news: std.sync.Channel<News>) needs { librespot.World } {
+/// Home as Spotify makes it. Without it we make our own, which comes in pieces, so that a slow one holds up none of the others.
+priv fn Desk.home(mut d: Desk, mut s: librespot.Session, part: str, news: std.sync.Channel<News>) needs { librespot.World } {
     let recent: Vec<Card> = [Card { uri: LIKED, name: "Liked Songs", cover: LIKED }]
+    try {
+        let h = s.home_page(part)?
+        if !h.shelves.is_empty() {
+            if h.tiles.is_empty() { recent = [] }
+            for c in h.tiles { recent.push(card_of(c)) }
+            let _ = news.try_send(.Home { recent, shelves: [Shelf { name: x.name.clone(), cards: [card_of(c) for c in x.cards], uri: x.uri.clone(), about: x.about.clone(), artist: if x.artist is .Some(a) { card_of(a) } else { Card { uri: "" } } } for x in h.shelves], chips: h.parts, part: part.clone() })
+            return
+        }
+    } catch { e => passed_over(e) }
+    if !part.is_empty() {
+        let _ = news.try_send(.ListFailed { uri: "", why: "Spotify gave nothing for this part of Home" })
+        return
+    }
     try {
         let us: Vec<librespot.Uri> = []
         for r in s.recently_played()? { if !(r.uri.kind is .Track | .Episode) && !us.contains(r.uri) && us.len() < 9 { us.push(r.uri) } }
         for c in s.cards(us)? { recent.push(card_of(c)) }
     } catch { e => passed_over(e) }
     let shelves: Vec<Shelf> = []
-    let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+    let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone(), chips: [], part: "" })
     try {
         shelves.push(Shelf { name: "Made for you", cards: [card_of(c) for c in s.made_for_you()?] })
-        let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+        let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone(), chips: [], part: "" })
     } catch { e => passed_over(e) }
     try {
         shelves.push(Shelf { name: "New releases", cards: [Card { note: if c.note.len() >= 4 { c.note[0..4].clone() } else { "" }, ..card_of(c) } for c in s.new_releases()?] })
-        let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+        let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone(), chips: [], part: "" })
     } catch { e => passed_over(e) }
 }
 
@@ -849,6 +867,12 @@ priv fn Desk.list(mut d: Desk, mut s: librespot.Session, uri: str, news: std.syn
             let w = s.show(u)?
             let rows = [There { uri: x.text() } for x in w.episodes]
             d.show(mut s, List { uri: uri.clone(), name: w.name.clone(), by: w.by.clone(), about: "", cover: best_cover(w.covers) }, rows, news)?
+        }
+        // A page of its own, with the one episode on it.
+        .Episode => {
+            let cs = s.cards([u])?
+            if cs.is_empty() { fail librespot.Error.NotFound { what: "this episode" } }
+            d.show(mut s, List { uri: uri.clone(), name: cs[0].name.clone(), by: cs[0].by.clone(), cover: best_cover(cs[0].covers) }, [There { uri: uri.clone() }], news)?
         }
         _ => fail librespot.Error.NotFound { what: "a page for this" }
     }

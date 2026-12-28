@@ -127,6 +127,8 @@ pub enum Msg {
     Palette
     /// All of an artist's popular songs, or the first five.
     Popular
+    /// One of the chips on Home.
+    HomePart(str)
     /// Every key, or away with them.
     AllKeys
     CreditsRoll(f32)
@@ -446,6 +448,9 @@ pub struct State {
     /// Whether the song's panel comes back when the queue or the lyrics go.
     pub panel: bool = true
     pub home: Vec<Shelf> = []
+    pub home_chips: Vec<(str, str)> = []
+    pub home_part: str = ""
+    pub home_asked_ms: i64 = 0
     pub recent: Vec<Card> = []
     pub query: str = ""
     /// The keyboard is in the search field, and nothing is written there yet: what was searched before shows.
@@ -564,9 +569,10 @@ pub enum Ask {
     Side
     /// Pictures for these playlists, which have none of their own.
     Dress(Vec<str>)
-    Home
+    /// Spotify's home page, or the part of it behind one of its chips.
+    Home(str)
     List(str)
-    /// More of an artist's shelf than their page asks for.
+    /// More of an artist's shelf than their page asks for, or all of one on Home.
     Shelf { of: str, name: str }
     Find { text: str }
     Words(str)
@@ -601,7 +607,8 @@ pub enum News {
     More { uri: str, rows: Vec<Row>, songs: Vec<Song> }
     ListFailed { uri: str, why: str }
     Shelf { of: str, shelf: Shelf }
-    Home { recent: Vec<Card>, shelves: Vec<Shelf> }
+    /// `chips` are the parts Spotify has of it: an address and a word each; `part` is the one this is, "" for all.
+    Home { recent: Vec<Card>, shelves: Vec<Shelf>, chips: Vec<(str, str)>, part: str }
     Found { text: str, songs: Vec<Song>, shelves: Vec<Shelf>, trouble: str }
     Words { uri: str, words: Words }
     Credits { uri: str, lines: Vec<CreditLine>, trouble: str }

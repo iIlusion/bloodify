@@ -175,3 +175,17 @@ test "who has put a song into the queue" {
     let p = read_playing(w.finish())?
     assert p.next == ["spotify:track:a", "spotify:track:b"] && p.asked == [("q0", "robin")]
 }
+
+test "Spotify's home page" {
+    let v = std.json.Value.parse("{\"data\":{\"home\":{\"homeChips\":[{\"id\":\"music-chip\",\"label\":{\"transformedLabel\":\"Music\"}}],\"sectionContainer\":{\"sections\":{\"items\":[{\"uri\":\"spotify:section:1\",\"data\":{\"__typename\":\"HomeShortsSectionData\"},\"sectionItems\":{\"items\":[{\"content\":{\"data\":{\"uri\":\"spotify:artist:4gzpq5DPGxSnKTe4SA8HAU\",\"profile\":{\"name\":\"Coldplay\"}}}}]}},{\"uri\":\"spotify:section:2\",\"data\":{\"__typename\":\"HomeGenericSectionData\",\"headerEntity\":{\"data\":{\"uri\":\"spotify:artist:4gzpq5DPGxSnKTe4SA8HAU\",\"profile\":{\"name\":\"Coldplay\"}}},\"title\":{\"transformedLabel\":\"More like Coldplay\",\"translatedBaseText\":\"More like {0}\"}},\"sectionItems\":{\"items\":[{\"content\":{\"data\":{\"uri\":\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M\",\"name\":\"Hits\",\"description\":\"The <a href=x>best</a> &amp; more\",\"ownerV2\":{\"data\":{\"name\":\"Spotify\"}}}}},{\"content\":{\"data\":{\"__typename\":\"NotFound\"}}}]}},{\"uri\":\"spotify:section:3\",\"data\":{\"title\":{\"transformedLabel\":\"Empty\"}},\"sectionItems\":{\"items\":[]}}]}}}}}") ?? .Null
+    let h = read_home(v)
+    assert h.parts == [("music-chip", "Music")] && h.tiles[0].name == "Coldplay"
+    assert h.shelves.len() == 1 && h.shelves[0].name == "More like Coldplay" && h.shelves[0].about == "More like" && (h.shelves[0].artist is .Some(_)) && h.shelves[0].uri == "spotify:section:2"
+    assert h.shelves[0].cards.len() == 1 && h.shelves[0].cards[0].note == "The best & more" && h.shelves[0].cards[0].by.is_empty()
+}
+
+test "the time zone by its hours" {
+    // 23 o'clock in Brazil is 2 o'clock in UTC, on the next day.
+    assert zone_of(21) == "Etc/GMT+3" && zone_of(-3) == "Etc/GMT+3"
+    assert zone_of(0) == "UTC" && zone_of(2) == "Etc/GMT-2" && zone_of(-15) == "Etc/GMT-9"
+}

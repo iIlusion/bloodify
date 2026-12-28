@@ -284,6 +284,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(ui.key("window").child("palette").child("panel").child("in").child("ask").child("q"))
         }
         .Popular => s.popular_all = !s.popular_all
+        .HomePart(p) => s.asks.push(.Home(p))
         .CreditsRoll(dy) => s.credits.off = std.f32.clamp(s.credits.off + dy, 0.0, std.f32.max(credits_h(s.credits.lines) - s.credits_room(), 0.0))
         .AllKeys => {
             let open = s.dialog is .Some(.Keys)
@@ -498,12 +499,17 @@ priv fn State.show(mut s: State, move p: Place) {
     s.order = []
     s.no_list = ""
     if p is .Settings { s.asks.push(.Kept { clear: false }) }
+    // Spotify changes it through the day, and what was played last is on it.
+    if p is .Home && (s.who is .In { .. }) && s.today_ms - s.home_asked_ms > 300_000 {
+        s.home_asked_ms = s.today_ms
+        s.asks.push(.Home(s.home_part.clone()))
+    }
     // The folders are looked through again each time their page is opened.
     if p is .List(u) { if u.is_empty() { return } else if u.starts_with(LIKED_BY) {} else if u == LOCAL { s.asks.push(.Folders(s.folders.clone())) } else { s.asks.push(.List(u.clone())) } }
     if p is .Shelf { of, name } {
         // An artist's page has only the first of them.
         let some = if s.lib.list(of) is .Some(l) { l.shelves.any({ x => x.name == name && x.cards.len() >= ON_PAGE }) } else { false }
-        if s.lib.list(of) is .None { s.asks.push(.List(of.clone())) } else if some && of.starts_with("spotify:artist:") { s.asks.push(.Shelf { of: of.clone(), name: name.clone() }) }
+        if of.starts_with(SECTION) { s.asks.push(.Shelf { of: of.clone(), name: name.clone() }) } else if s.lib.list(of) is .None { s.asks.push(.List(of.clone())) } else if some && of.starts_with("spotify:artist:") { s.asks.push(.Shelf { of: of.clone(), name: name.clone() }) }
     }
     s.early = if p is .List(u) && s.lib.list(u) is .None { s.known_of(u) } else { .None }
     if p is .List(u) {
