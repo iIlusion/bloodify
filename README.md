@@ -1,8 +1,19 @@
 # Bloodify
 
-A Spotify player for **Windows, Mac and Linux**. It plays your Spotify library and the songs on your computer, and turns into a full-window visualizer. The whole app is about 7 MB.
+**English** · [Português](README.pt-BR.md)
 
-This is a fork of [awesamarth/bloodify](https://github.com/awesamarth/bloodify), the Mac app that started it all. It joins the ports to Windows and Linux with it, and adds a Jam, Spotify's own home page, music that goes on after a list, and smart shuffle.
+A Spotify player with **Windows first**, and for Mac and Linux too. It plays your Spotify library and the songs on your computer, and turns into a full-window visualizer. The whole app is about 7 MB.
+
+## Why this fork
+
+[awesamarth/bloodify](https://github.com/awesamarth/bloodify) is the original: a Mac app that is [small and minimal on purpose](https://github.com/awesamarth/bloodify/pull/11), and leaves out many things that Spotify has. If that is what you want, take that one.
+
+This fork goes the other way:
+
+- **Windows comes first.** New things are made and tried there. Mac and Linux are built from the same source and get them too.
+- **It puts in what the original leaves out**, to come closer to Spotify's own app. So far: a Jam, Spotify's own home page, music that goes on after a list, songs recommended under your playlists, smart shuffle, and Spotify's links that open the app.
+
+Fixes that help the original as well are offered to it.
 
 ![Home](docs/home.jpg)
 
@@ -83,29 +94,27 @@ With Soloist, Windows' volume mixer has Bloodify's helper at nearly nothing: tha
 
 ## Keys
 
-On Windows and Linux, Ctrl stands for ⌘, and F11 is full screen.
-
-On Linux, Ctrl stands for ⌘, and F11 is full screen.
+On the Mac, ⌘ stands for Ctrl, and full screen is ⌃ ⌘ F.
 
 | | |
 | --- | --- |
 | Space | play and pause |
-| ⌘ ← ⌘ → | the song before, the next song |
+| Ctrl ← Ctrl → | the song before, the next song |
 | ← → | 5 seconds back, 5 on |
-| ⌘ ↑ ⌘ ↓ | louder, quieter |
-| ⌘ K | every command, every playlist |
-| ⌘ L or / | search |
-| ⌘ F | find in this list |
+| Ctrl ↑ Ctrl ↓ | louder, quieter |
+| Ctrl K | every command, every playlist |
+| Ctrl L or / | search |
+| Ctrl F | find in this list |
 | V | the visualizer, and back |
 | L Q E P | lyrics, queue, equalizer, now playing |
 | S R M | shuffle (again: smart shuffle), repeat, mute |
 | A | add the song to a playlist |
-| ⌘ N | new playlist |
-| ⌘ [ ⌘ ] | back, forward; the side buttons of a mouse too |
-| ⌘ Z ⇧ ⌘ Z | undo, redo |
-| ⌘ 1 ⌘ 3 ⌘ 4 | Home, Liked Songs, On This Mac |
-| ⌘ + ⌘ − ⌘ 0 | larger, smaller, as it was |
-| ⌃ ⌘ F | full screen |
+| Ctrl N | new playlist |
+| Ctrl [ Ctrl ] | back, forward; the side buttons of a mouse too |
+| Ctrl Z Ctrl Shift Z | undo, redo |
+| Ctrl 1 Ctrl 3 Ctrl 4 | Home, Liked Songs, On This PC |
+| Ctrl + Ctrl − Ctrl 0 | larger, smaller, as it was |
+| F11 | full screen |
 | ? | all keys |
 
 ## Build it
