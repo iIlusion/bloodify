@@ -59,6 +59,12 @@ pub enum Msg {
     Scroll(f32)
     SideScroll(f32)
     RightScroll(f32)
+    /// A turn of the wheel, or a key: what rolls goes there by and by. `on` is ROLL_PAGE, ROLL_SIDE or ROLL_LINE.
+    Glide { on: u64, by: f32 }
+    /// The bar beside the page is taken at this height, pulled to that one, and let go.
+    BarGrab(f32)
+    BarTo(f32)
+    BarLet
     RollEnd(u64)
     Press { on: Spot, x: f32, y: f32, clicks: u32, mods: ui.Mods }
     DragTo { x: f32, y: f32 }
@@ -462,6 +468,10 @@ pub struct State {
     /// The edge under the pointer, and the one that is dragged.
     pub edge: u8 = 0
     pub grabbed: u8 = 0
+    /// While the page's bar is held: how far below its top.
+    pub bar: Option<f32> = .None
+    /// The page, the library and the queue on their way to where the wheel sent them.
+    pub glides: [Glide; 3] = [Glide {}, Glide {}, Glide {}]
     /// A list rolls under what is dragged.
     pub edging: bool = false
     pub right_scroll: f32 = 0.0
@@ -589,6 +599,10 @@ pub struct State {
     /// Songs in a row that would not play.
     pub refused: u64 = 0
 }
+
+/// Something that rolls on its way: where to, where it is, how fast in points a second, and since when.
+@derive(Copy)
+pub struct Glide { pub on: bool = false, pub to: f32 = 0.0, pub at: f32 = 0.0, pub v: f32 = 0.0, pub since: u64 = 0, pub set: f32 = 0.0 }
 
 /// A change that can be taken back: what does so here, and its ticket for the library's thread.
 /// With `joined` it is one step with the change that was made just before it.

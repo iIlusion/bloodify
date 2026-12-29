@@ -93,7 +93,7 @@ fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.shelf.is_empty() && s.browse.flat() && !small {
             v.col("none", ui.Box { h: px(120.0), align: .Center, justify: .Center }) { v => v.text("t", "Nothing like that here", v.style(type_of(14.0, REGULAR, FAINT))) }
         }
-        v.on_input { move e => list_input(e, s, .SideScroll(wheel_of(e))) }
+        v.on_input { move e => list_input(e, s, wheel(e, ROLL_SIDE)) }
     }
 }
 
@@ -179,7 +179,7 @@ fn draw_thing(mut v: ui.View<Msg>, look: Look, s: State, k: u64, c: Cells, small
         v.on_input { move e =>
             // Both at once: who asks where the pointer is hears the presses too.
             let t = tip_of(e, x.name, hot)
-            if t is .Pass { spot_input(e, .Side(i), .SideScroll(wheel_of(e)), s.drag is .Some(_)) } else { t }
+            if t is .Pass { spot_input(e, .Side(i), wheel(e, ROLL_SIDE), s.drag is .Some(_)) } else { t }
         }
     }
 }
@@ -247,7 +247,16 @@ fn draw_edge(mut v: ui.View<Msg>, s: State, which: u8, x: f32) {
     }
 }
 
-fn wheel_of(e: ui.InputEvent) -> f32 { if e.kind is .Wheel { dy, .. } { dy } else { 0.0 } }
+/// How far a turn of the wheel goes. The toolkit makes 24 points of a notch on Windows; browsers and Spotify go 100.
+/// shortcut: the number of lines set in Windows is not looked at, read SPI_GETWHEELSCROLLLINES when somebody misses it.
+fn wheel_of(e: ui.InputEvent) -> f32 { if e.kind is .Wheel { dy, .. } { if std.os.target() is .Windows { dy * 100.0 / 24.0 } else { dy } } else { 0.0 } }
+
+/// What the wheel does to the page, the library or the queue. A touchpad's many small steps are smooth by themselves.
+fn wheel(e: ui.InputEvent, on: u64) -> Msg {
+    let by = wheel_of(e)
+    if e.kind is .Wheel { precise, .. } && !precise && by.abs() >= 20.0 { return .Glide { on, by } }
+    if on == ROLL_PAGE { .Scroll(by) } else if on == ROLL_SIDE { .SideScroll(by) } else { .RightScroll(by) }
+}
 
 /// What the pointer does on something that can be opened, dragged, scrolled and asked for its menu. `held` says that a
 /// press is on its way to be a drag; without one, moving over things is nobody's business here.

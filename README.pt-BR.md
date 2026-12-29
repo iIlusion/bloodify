@@ -100,6 +100,7 @@ No Mac, ⌘ fica no lugar de Ctrl, e a tela cheia é ⌃ ⌘ F.
 | --- | --- |
 | Espaço | tocar e pausar |
 | Ctrl ← Ctrl → | música anterior, próxima música |
+| ↑ ↓ | de música em música; numa página sem músicas, sobe e desce |
 | ← → | volta 5 segundos, avança 5 |
 | Ctrl ↑ Ctrl ↓ | aumenta, diminui o volume |
 | Ctrl K | todos os comandos e playlists |

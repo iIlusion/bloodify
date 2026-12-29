@@ -1,6 +1,13 @@
 /// What happens. Every message changes the state here and nowhere else; what the outside should do is left in it.
 namespace bloodify
 
+/// What rolls by the wheel: the page, the library, the queue.
+pub const ROLL_PAGE: u64 = 0
+pub const ROLL_SIDE: u64 = 1
+pub const ROLL_LINE: u64 = 2
+/// How far an arrow rolls a page without songs.
+const ARROW: f32 = 100.0
+
 /// A pointer that moves less than this presses, one that moves more drags.
 const DRAG_FROM: f32 = 5.0
 
@@ -21,7 +28,7 @@ pub fn State.shelve(mut s: State) {
 priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     // Behind the page that asks for a sign-in nothing opens, by key or menu.
     if (s.who is .Out | .Waiting) && (m is .Go(_) | .NewList | .Palette | .Stage(_) | .Show(_) | .Equalizer | .FilterOpen | .AddFolder | .Toggle | .Next | .Previous) { return }
-    if !(m is .Tick | .Nothing | .Moved | .Quiet | .Scroll(_) | .SideScroll(_) | .RightScroll(_) | .WordsScroll { .. } | .WordsFollow(_) | .RollEnd(_) | .Hush(_) | .DragTo { .. } | .DragRoll | .TipOver { .. } | .TipOut(_) | .TipNow(_) | .TipCold(_) | .EdgeOver(_)) {
+    if !(m is .Tick | .Nothing | .Moved | .Quiet | .Scroll(_) | .SideScroll(_) | .RightScroll(_) | .Glide { .. } | .BarTo(_) | .WordsScroll { .. } | .WordsFollow(_) | .RollEnd(_) | .Hush(_) | .DragTo { .. } | .DragRoll | .TipOver { .. } | .TipOut(_) | .TipNow(_) | .TipCold(_) | .EdgeOver(_)) {
         s.stirs += 1
         // Whatever is done, the name of the button has been read; one that was still to show doesn't.
         if !s.tip.label.is_empty() {
@@ -53,16 +60,26 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.back.push(s.place.clone())
             s.show(p)
         }
+        .Glide { on, by } => s.glide_to(on, s.heads_for(on) + by, mut cmds)
+        .BarGrab(y) => if s.bar_at() is .Some((top, size)) {
+            // Beside the bar it comes to the pointer.
+            s.bar = .Some(if y >= top && y <= top + size { y - top } else { size * 0.5 })
+            s.bar_to(y, mut cmds)
+        }
+        .BarTo(y) => s.bar_to(y, mut cmds)
+        .BarLet => s.bar = .None
         .Scroll(dy) => {
+            if s.glides[ROLL_PAGE].on { return s.glide_to(ROLL_PAGE, s.heads_for(ROLL_PAGE) + dy, mut cmds) }
             s.roll_on(mut cmds)
             s.scroll_to(s.off() + dy)
         }
         .RollEnd(k) => if k == s.rolled { s.rolling = false } else { cmds.after(std.time.millis(140), .RollEnd(s.rolled)) }
         .SideScroll(dy) => {
+            if s.glides[ROLL_SIDE].on { return s.glide_to(ROLL_SIDE, s.heads_for(ROLL_SIDE) + dy, mut cmds) }
             s.roll_on(mut cmds)
             s.side_scroll = std.f32.clamp(s.side_scroll + dy, 0.0, s.side_most())
         }
-        .RightScroll(dy) => s.right_scroll = std.f32.clamp(s.right_scroll + dy, 0.0, s.line_most())
+        .RightScroll(dy) => if s.glides[ROLL_LINE].on { s.glide_to(ROLL_LINE, s.heads_for(ROLL_LINE) + dy, mut cmds) } else { s.right_scroll = std.f32.clamp(s.right_scroll + dy, 0.0, s.line_most()) }
         .Press { on, x, y, clicks, mods } => s.press(on, x, y, clicks, mods)
         .DragTo { x, y } => {
             s.drag_to(x, y)
@@ -352,7 +369,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 break
             } } }
         }
-        .Select(down, more) => s.step(down, more)
+        .Select(down, more) => s.step(down, more, mut cmds)
         .SelectAll => if s.open_list() is .Some(l) { for i in 0..s.row_count() { if s.row(i) is .Some(r) { s.sel.insert(r.mark.clone()) } } }
         .Pick(which) => {
             s.sel = Set.new()
@@ -516,6 +533,8 @@ priv fn State.known_of(s: State, uri: str) -> Option<List> {
 
 priv fn State.show(mut s: State, move p: Place) {
     s.close_all()
+    s.glides[ROLL_PAGE].on = false
+    s.bar = .None
     s.sel = Set.new()
     s.cursor = .None
     s.filter = ""
@@ -611,6 +630,65 @@ priv fn State.scroll_to(mut s: State, y: f32) {
     let to = std.f32.clamp(y, 0.0, s.most())
     s.scroll.insert(s.place.key(), to)
 }
+
+priv fn State.bar_to(mut s: State, y: f32, mut cmds: ui.Cmds<Msg>) {
+    let .Some(held) = s.bar else { return }
+    let .Some((_, size)) = s.bar_at() else { return }
+    let (top, room) = s.bar_room()
+    s.glides[ROLL_PAGE].on = false
+    s.roll_on(mut cmds)
+    s.scroll_to((y - held - top) / std.f32.max(room - size, 1.0) * s.most())
+}
+
+priv fn State.rolled_to(s: State, on: u64) -> f32 { if on == ROLL_PAGE { s.off() } else if on == ROLL_SIDE { s.side_scroll } else { s.right_scroll } }
+priv fn State.roll_most(s: State, on: u64) -> f32 { if on == ROLL_PAGE { s.most() } else if on == ROLL_SIDE { s.side_most() } else { s.line_most() } }
+
+/// Where it will come to rest.
+priv fn State.heads_for(s: State, on: u64) -> f32 { if s.glides[on].on { s.glides[on].to } else { s.rolled_to(on) } }
+
+priv fn State.glide_to(mut s: State, on: u64, y: f32, mut cmds: ui.Cmds<Msg>) {
+    let to = std.f32.clamp(y, 0.0, s.roll_most(on))
+    if !s.glides[on].on {
+        let at = s.rolled_to(on)
+        if to == at { return }
+        s.glides[on] = Glide { on: true, at, set: at }
+    }
+    s.glides[on].to = to
+    if on != ROLL_LINE { s.roll_on(mut cmds) }
+}
+
+/// Moves what is on its way on to where it is at `t`, before a picture is drawn; whether anything moved. `at_once` for those
+/// who want nothing to move by itself. It is a spring that doesn't swing, so that turn after turn becomes one movement.
+pub fn State.glide(mut s: State, t: u64, at_once: bool) -> bool {
+    let moved = false
+    for i in 0..s.glides.len() {
+        let g = s.glides[i]
+        if !g.on { continue }
+        // Somebody else has moved it: a page opened, a row was shown.
+        if s.rolled_to(i) != g.set {
+            s.glides[i].on = false
+            continue
+        }
+        let dt = if g.since == 0 { 0.008 } else { std.f32.min(((t - g.since) / 1000).to_f32() / 1_000_000.0, 0.05) }
+        let to = std.f32.min(g.to, s.roll_most(i))
+        let x = g.at - to
+        let pull = g.v + SPRING * x
+        let left = std.f32.exp(0.0 - SPRING * dt)
+        let at = to + (x + pull * dt) * left
+        let v = (g.v - SPRING * pull * dt) * left
+        let done = at_once || (at - to).abs() < 0.4 && v.abs() < 20.0
+        // On whole pixels, or the words would shimmer.
+        let k = std.f32.max(s.scale * s.zoom, 0.5)
+        let set = if done { to } else { std.f32.round(at * k) / k }
+        s.glides[i] = Glide { on: !done, to, at, v, since: t, set }
+        if i == ROLL_PAGE { s.scroll.insert(s.place.key(), set) } else if i == ROLL_SIDE { s.side_scroll = set } else { s.right_scroll = set }
+        if i != ROLL_LINE { s.rolled += 1 }
+        moved = true
+    }
+    moved
+}
+/// It is there in about a quarter of a second.
+const SPRING: f32 = 22.0
 
 /// Works out which rows the page shows, and in which order: whenever its list has changed.
 pub fn State.sift(mut s: State) {
@@ -1127,17 +1205,28 @@ priv fn State.remember_search(mut s: State) {
     s.searches.truncate(8)
 }
 
-/// Moves the keyboard's row up or down, and shows it.
-priv fn State.step(mut s: State, down: bool, more: bool) {
+/// Whether row `i` is in view between these two heights of the page.
+priv fn Page.shows(p: Page, i: u64, from: f32, to: f32) -> bool { p.top_of_row(i) + ROW > from && p.top_of_row(i) + ROW * 0.5 < to }
+
+/// Moves the keyboard's row up or down, and shows it; it begins with the first in view. Without songs there, or past the
+/// last or first, the page rolls.
+priv fn State.step(mut s: State, down: bool, more: bool, mut cmds: ui.Cmds<Msg>) {
     let n = s.row_count()
-    if n == 0 { return }
-    let to = if s.cursor is .Some(i) { if down { std.num.min(i + 1, n - 1) } else if i > 0 { i - 1 } else { 0 } } else { 0 }
-    if !more { s.sel = Set.new() }
-    if s.row(to) is .Some(r) { s.sel.insert(r.mark.clone()) }
-    s.cursor = .Some(to)
-    let y = s.page().top_of_row(to)
+    let p = s.page()
     let top = if s.place is .List(_) { TOP_H + NAME_H + HEAD } else { TOP_H }
-    if y - s.off() < top { s.scroll_to(y - top) } else if y + ROW - s.off() > s.main_h() { s.scroll_to(y + ROW - s.main_h() + 8.0) }
+    let off = s.heads_for(ROLL_PAGE)
+    let to: Option<u64> = if s.cursor is .Some(i) && i < n && (more || p.shows(i, off + top, off + s.main_h())) {
+        if down && i + 1 < n { .Some(i + 1) } else if !down && i > 0 { .Some(i - 1) } else { .None }
+    } else {
+        let first = std.f32.ceil(std.f32.max(off + top - p.top_of_row(0), 0.0) / ROW).to_u64()
+        if first < n && p.shows(first, off + top, off + s.main_h()) { .Some(first) } else { .None }
+    }
+    let .Some(k) = to else { return s.glide_to(ROLL_PAGE, off + if down { ARROW } else { 0.0 - ARROW }, mut cmds) }
+    if !more { s.sel = Set.new() }
+    if s.row(k) is .Some(r) { s.sel.insert(r.mark.clone()) }
+    s.cursor = .Some(k)
+    let y = p.top_of_row(k)
+    if y - off < top { s.glide_to(ROLL_PAGE, y - top, mut cmds) } else if y + ROW - off > s.main_h() { s.glide_to(ROLL_PAGE, y + ROW - s.main_h() + 8.0, mut cmds) }
 }
 
 // Menus

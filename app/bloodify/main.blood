@@ -242,6 +242,11 @@ priv fn window_loop(
                 owed = true
             }
         }
+        // The next picture is made as soon as this one is shown, or it would wait for something to happen.
+        if s.glide(t, MacWindow.still() != 0) {
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
         // The first round doesn't wait: the window is dressed after it.
         if turns < 3 { r.wake_now() }
         let on_ = r.next(

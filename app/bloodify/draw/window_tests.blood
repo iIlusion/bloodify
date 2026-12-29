@@ -39,11 +39,84 @@ test "a click chooses, two play, a wheel scrolls, a right click opens the menu" 
     assert r.s.orders[0] is .Play { .. }
     assert r.s.play.song == .Some((2 * 13) % 5000)
     r.turn(look, .Wheel { x: 600.0, y, dy: 100.0 })
-    assert r.s.off() == 100.0
-    r.turn(look, .Wheel { x: 100.0, y: 500.0, dy: 40.0 })
-    assert r.s.side_scroll == 40.0 && r.s.off() == 100.0
+    // It goes there by and by, faster than a line of ten pictures, and stays.
+    assert r.s.off() == 0.0
+    let way: f32 = if std.os.target() is .Windows { 100.0 * 100.0 / 24.0 } else { 100.0 }
+    let t: u64 = 5_000_000_000
+    let was: f32 = 0.0
+    for _ in 0u64..60 {
+        t += 8_000_000
+        let _ = r.s.glide(t, false)
+        assert r.s.off() >= was && r.s.off() <= way
+        was = r.s.off()
+    }
+    assert r.s.off() == way && !r.s.glide(t, false)
+    r.turn(look, .Wheel { x: 600.0, y, dy: 0.0 - way })
+    let _ = r.s.glide(t, true)
+    assert r.s.off() == 0.0
+    // A touchpad's steps count at once.
+    r.turn(look, .Wheel { x: 100.0, y: 500.0, dy: 40.0, precise: true })
+    assert r.s.side_scroll > 0.0 && r.s.off() == 0.0
     r.turn(look, .Key { key: .Down })
     assert r.s.cursor == .Some(3)
+}
+
+test "the bar beside the page is pulled, and a press beside it brings it there" {
+    let look = a_look()
+    defer look.close()
+    let r = rig(look)
+    let x = r.s.side_w() + r.s.main_w() - 9.0
+    // The bar is there once the pointer is over the page.
+    r.turn(look, .Move { x: 600.0, y: 400.0 })
+    r.turn(look, .Move { x, y: 400.0 })
+    let (top, size) = r.s.bar_at() ?? (0.0, 0.0)
+    assert size >= 36.0
+    r.turn(look, .Down { x, y: top + 10.0 })
+    assert r.s.bar is .Some(_) && r.s.off() == 0.0 && r.s.sel.is_empty()
+    r.turn(look, .Move { x: x - 200.0, y: top + 70.0 })
+    let (now, _) = r.s.bar_at() ?? (0.0, 0.0)
+    assert r.s.off() > 0.0 && (now - top - 60.0).abs() < 0.5
+    r.turn(look, .Move { x, y: 5000.0 })
+    assert r.s.off() == r.s.most()
+    r.turn(look, .Up { x, y: 5000.0 })
+    r.turn(look, .Move { x, y: 300.0 })
+    assert r.s.bar is .None && r.s.off() == r.s.most()
+    r.turn(look, .Down { x, y: top + size * 0.5 })
+    r.turn(look, .Up { x, y: top + size * 0.5 })
+    assert r.s.off() < 1.0
+}
+
+test "the arrows roll a page without songs, and past the last song" {
+    let look = a_look()
+    defer look.close()
+    let r = rig(look)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut r.s, .Go(.Home), mut cmds)
+    r.w.invalidate()
+    r.turn(look, .Key { key: .Down })
+    r.turn(look, .Key { key: .Down })
+    let _ = r.s.glide(1, true)
+    assert r.s.off() == std.f32.min(200.0, r.s.most()) && r.s.off() > 0.0
+    r.turn(look, .Key { key: .Up })
+    let _ = r.s.glide(1, true)
+    assert r.s.off() == std.f32.min(200.0, r.s.most()) - 100.0
+    // In the middle of a list they begin with what is in view, and past its last song the page goes on.
+    on(mut r.s, .Go(.List("spotify:playlist:p0")), mut cmds)
+    on(mut r.s, .Scroll(1500.0), mut cmds)
+    let n = r.s.row_count()
+    on(mut r.s, .Select(true, false), mut cmds)
+    assert r.s.off() == 1500.0 && r.s.cursor is .Some(i) && i > 5 && i + 1 < n
+    on(mut r.s, .Scroll(100_000.0), mut cmds)
+    r.s.cursor = .Some(n - 1)
+    on(mut r.s, .Select(true, false), mut cmds)
+    assert r.s.cursor == .Some(n - 1) || r.s.cursor is .None
+    on(mut r.s, .Go(.Home), mut cmds)
+    r.w.invalidate()
+    // Another page doesn't go on with it.
+    r.turn(look, .Key { key: .Down })
+    on(mut r.s, .Go(.List("spotify:playlist:p0")), mut cmds)
+    let was = r.s.off()
+    assert !r.s.glide(2, false) && r.s.off() == was
 }
 
 test "songs dragged onto a playlist are added, and undo takes them out" {

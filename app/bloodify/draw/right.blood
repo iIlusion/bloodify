@@ -149,7 +149,7 @@ fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State) {
             at_y(mut v, "end", s.line_top(true) + mine.to_f32() * LINE_ROW - off - 1.0, 2.0) { v => v.rect("l", ui.Box { h: px(2.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BRIGHT)) }) }) }
         }
     }
-    v.on_input { move e => list_input(e, s, .RightScroll(wheel_of(e))) }
+    v.on_input { move e => list_input(e, s, wheel(e, ROLL_LINE)) }
 }
 
 /// A row at a height of the panel's own.
@@ -271,7 +271,7 @@ fn draw_verses(mut v: ui.View<Msg>, s: State, vs: Vec<Verse>, w: f32, h: f32, si
     let sung = l.tops[now ?? 0]
     let last = if n > 0 { l.tops[n - 1] } else { 0.0 }
     let glide = v.spring("verse", s.words_off ?? sung, ui.motion.SETTLE)
-    let off = std.f32.clamp(if s.words_off is .Some(x) { x } else { glide }, 0.0, last)
+    let off = std.f32.clamp(if s.words_off is .Some(x) && std.os.target() is .MacOs { x } else { glide }, 0.0, last)
     // The lines that show; above the first and below the last there is air, so that these can be sung in the middle too.
     let first: u64 = 0
     while first + 1 < n && lead + l.tops[first + 1] - off <= 0.0 { first += 1 }
@@ -285,7 +285,7 @@ fn draw_verses(mut v: ui.View<Msg>, s: State, vs: Vec<Verse>, w: f32, h: f32, si
                 if b == 0 { v.spacer("lead", .Fill, px(lead)) } else { draw_verse(mut v, l, b - 1, now, size) }
             }
         }
-        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.WordsScroll { by: dy, from: off, last }) } else { .Pass } }
+        v.on_input { move e => if e.kind is .Wheel { .. } { .Send(.WordsScroll { by: wheel_of(e), from: off, last }) } else { .Pass } }
         if s.words_off is .Some(_) {
             v.col("back", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 20.0 } }) { v => pill(mut v, "b", "Back to now", "", true, .WordsBack) }
         }

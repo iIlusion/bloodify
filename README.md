@@ -100,6 +100,7 @@ On the Mac, ⌘ stands for Ctrl, and full screen is ⌃ ⌘ F.
 | --- | --- |
 | Space | play and pause |
 | Ctrl ← Ctrl → | the song before, the next song |
+| ↑ ↓ | from song to song; on a page without songs, up and down |
 | ← → | 5 seconds back, 5 on |
 | Ctrl ↑ Ctrl ↓ | louder, quieter |
 | Ctrl K | every command, every playlist |

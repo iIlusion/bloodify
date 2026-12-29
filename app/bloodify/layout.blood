@@ -257,6 +257,21 @@ pub fn State.over_h(s: State) -> f32 { if s.sticks() { TOP_H + NAME_H + (if s.ti
 /// The columns' titles go with their songs: over an artist's albums they would mean nothing.
 pub fn State.titles_stick(s: State) -> bool { s.sticks() && !s.on_artist() && s.page().top_of_row(s.row_count()) - s.off() > TOP_H + NAME_H + HEAD }
 
+/// The bar beside the page: how high it stands and how long it is; none when all fits. It keeps clear of what sticks at the
+/// top from the start, or it would jump while it is pulled.
+pub fn State.bar_at(s: State) -> Option<(f32, f32)> {
+    let (all, h) = (s.page().height(), s.main_h())
+    if all <= h * 1.05 { return .None }
+    let (top, room) = s.bar_room()
+    let size = std.f32.max(h / all * room, 36.0)
+    .Some((top + s.off() / (all - h) * (room - size), size))
+}
+/// Where the bar may be: from here on, so much.
+pub fn State.bar_room(s: State) -> (f32, f32) {
+    let top = TOP_H + 4.0 + (if s.open_list() is .Some(_) { NAME_H + HEAD } else { 0.0 })
+    (top, s.main_h() - top - 4.0)
+}
+
 pub fn State.side_most(s: State) -> f32 {
     let c = s.side_cells()
     std.f32.max(((s.shelf.len() + c.n - 1) / c.n).to_f32() * c.h + 16.0 - (s.h - BAR_H - s.side_top()), 0.0)

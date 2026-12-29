@@ -53,7 +53,7 @@ fn draw_tile(mut v: ui.View<Msg>, look: Look, s: State, j: u64, c: Card, w: f32)
         line(mut v, "t", c.name, .Fill, type_of(16.0, MEDIUM, if playing { BRIGHT } else { TEXT }))
         if hot { round_play(mut v, look, "p", s, c.uri, 36.0) } else if playing && s.play.on && w > 170.0 { symbol(mut v, s.way(), "on", "waveform", 24.0, 14.0, 1, ink(BLOOD)) }
     }
-    v.on_input { move e => spot_input(e, .Card(c.uri.clone()), .Scroll(wheel_of(e)), s.drag is .Some(_)) }
+    v.on_input { move e => spot_input(e, .Card(c.uri.clone()), wheel(e, ROLL_PAGE), s.drag is .Some(_)) }
 }
 
 /// The search field, in the strip at the top of every page.
