@@ -19,6 +19,7 @@ pub struct Saved {
     pub eq_on: bool = true
     pub preset: u64 = 0
     pub shuffle: bool = false
+    pub smart: bool = false
     pub repeat: u64 = 0
     pub right: u64 = 0
     pub look: str = "melt"
@@ -60,11 +61,11 @@ pub struct Saved {
 pub struct Standing { pub uri: str = "", pub at_ms: u64 = 0, pub place_in: u64 = 0, pub from: str = "", pub volume: f64 = 0.85 }
 
 @derive(std.Json)
-pub struct Kept { pub songs: Vec<Song>, pub side: Vec<Side>, pub lists: Vec<List>, pub home: Vec<Shelf>, pub recent: Vec<Card> }
+pub struct Kept { pub songs: Vec<Song>, pub side: Vec<Side>, pub lists: Vec<List>, pub home: Vec<Shelf>, pub recent: Vec<Card>, pub chips: Vec<Card> = [], pub part: str = "" }
 
 pub fn State.saved(s: State) -> Saved {
     let x = Saved {
-        place: s.place.key(), taper: 1, zoom: s.zoom.to_f64(), volume: s.volume.to_f64(), eq: [s.eq.preamp], eq_on: s.eq_on, preset: s.preset, shuffle: s.queue.shuffle,
+        place: s.place.key(), taper: 1, zoom: s.zoom.to_f64(), volume: s.volume.to_f64(), eq: [s.eq.preamp], eq_on: s.eq_on, preset: s.preset, shuffle: s.queue.shuffle, smart: s.queue.smart,
         repeat: match s.queue.repeat { .Off => 0, .All => 1, .One => 2 }, right: match s.right { .None => 0, .Queue => 1, .Lyrics => 2, .Now => 3 }, panel: s.panel,
         kind: KINDS.find_index({ x => x == s.browse.kind }) ?? 0, whose: match s.browse.whose { .Anyone => 0, .Mine => 1, .Spotify => 2 }, by: ORDERS.find_index({ x => x == s.browse.by }) ?? 0, shape: SHAPES.find_index({ x => x == s.browse.shape }) ?? 0,
         open: [x.clone() for x in s.browse.open.items_view()], side_wide: s.side_wide.to_f64(), side_small: s.side_small, right_wide: s.right_wide.to_f64(),
@@ -124,6 +125,7 @@ pub fn State.restore(mut s: State, x: Saved) {
     let context: Vec<u32> = []
     for u in x.context { if s.lib.songs.find(u) is .Some(n) { context.push(n) } }
     s.queue.shuffle = x.shuffle
+    s.queue.smart = x.smart
     s.queue.repeat = match x.repeat { 1 => .All, 2 => .One, _ => .Off }
     if context.len() == x.context.len() && !x.now.is_empty() && s.lib.songs.find(x.now) is .Some(n) {
         s.queue.start(x.from, x.from_name, if context.is_empty() { [n] } else { context }, .Some(x.place_in))
@@ -132,13 +134,13 @@ pub fn State.restore(mut s: State, x: Saved) {
         for u in x.mine { if s.lib.songs.find(u) is .Some(k) { s.queue.add([k]) } }
         s.play = Play { song: .Some(n), at_ms: x.at_ms }
     }
-    s.place = match x.place { "home" => .Home, "search" => .Home, "settings" => .Home, "equalizer" => .Home, u => { let part = u.split("|")
+    s.place = match x.place { "home" => .Home, "search" => .Home, "settings" => .Home, "equalizer" => .Home, u => if u.starts_with("shelf|$SECTION") { .Home } else { let part = u.split("|")
         .List(if part.len() > 2 && part[0] == "shelf" { part[1].clone() } else if u.starts_with(LIKED_BY) { u.replace(LIKED_BY, "") } else { u.clone() }) } }
 }
 
 /// The library for the next start. Long lists keep their first two thousand songs: the rest comes with the refresh.
 pub fn State.kept(s: State) -> Kept {
-    let k = Kept { songs: [], side: [x.clone() for x in s.lib.side if !x.uri.starts_with("bloodify:new")], lists: [], home: s.home.clone(), recent: s.recent.clone() }
+    let k = Kept { songs: [], side: [x.clone() for x in s.lib.side if !x.uri.starts_with("bloodify:new")], lists: [], home: [Shelf { cards: x.cards.slice(0, std.num.min(x.cards.len(), 20)), ..x.clone() } for x in s.home], recent: s.recent.clone(), chips: [Card { uri: c.0.clone(), name: c.1.clone() } for c in s.home_chips], part: s.home_part.clone() }
     let at: Map<u32, u32> = Map.new()
     // The ones opened last stand last, there as here.
     let all = [u.clone() for u in s.lib.lists.keys() if !s.seen.contains(u)]
@@ -170,6 +172,8 @@ pub fn State.recall(mut s: State, k: Kept) {
     s.asks = []
     s.home = k.home.clone()
     s.recent = without_liked(k.recent)
+    s.home_chips = [(c.uri.clone(), c.name.clone()) for c in k.chips]
+    s.home_part = k.part.clone()
 }
 
 /// After a crash: goes on from the last place that was written down, as far as the queue from before knows the song.

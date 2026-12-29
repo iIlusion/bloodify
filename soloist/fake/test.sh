@@ -40,6 +40,8 @@ scene download "" -
 scene play "" paired
 scene crash "" paired
 scene broken broken paired
+scene slip slip paired
+scene nokey nokey paired
 scene badkey badkey paired
 scene passing passing paired
 scene denied denied paired

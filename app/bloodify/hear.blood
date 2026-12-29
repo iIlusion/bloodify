@@ -32,6 +32,8 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.guest = false
             s.no_entry = ""
             s.offline = false
+            let link = std.mem.replace(mut s.link, "")
+            if !link.is_empty() { s.open_link(link, mut cmds) }
         }
         .SignedOut => if s.guest { s.who = .Guest } else {
             // Songs of this Mac stay: they are read again.
@@ -84,17 +86,19 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.lib.fresh(list)
             if s.no_list == uri { s.no_list = "" }
             if uri == LIKED || uri == s.place.key() { s.liked_fresh() }
+            s.want_offers()
             s.list_here(uri, mut cmds)
         }
         .More { uri, rows, songs: xs } => {
             let new = s.settle_rows(rows, xs)
             s.lib.more(uri, new)
             if uri == LIKED { s.liked_fresh() }
+            s.want_offers()
             // What plays from this list goes on into its new rows.
             if s.queue.from == uri { s.queue.lengthen([r.song for r in new]) }
             s.list_here(uri, mut cmds)
         }
-        .Shelf { of, shelf } => s.lib.shelved(of, shelf)
+        .Shelf { of, shelf } => if of.starts_with(SECTION) { for x in mut s.home { if x.uri == of && shelf.cards.len() > x.cards.len() { x.cards = without_liked(shelf.cards) } } } else { s.lib.shelved(of, shelf) }
         .ListFailed { uri, why } => {
             if s.when_here is .Some((u, _)) && u == uri { s.when_here = .None }
             if !uri.is_empty() && s.place.key() == uri && s.lib.list(uri) is .None {
@@ -102,9 +106,15 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
                 s.no_list_why = why
             } else { s.say(why, .Grave, mut cmds) }
         }
-        .Home { recent, shelves } => {
+        .Home { recent, shelves, chips, part } => {
+            s.home_asked_ms = s.today_ms
             s.recent = without_liked(recent)
-            s.home = [Shelf { name: x.name.clone(), cards: without_liked(x.cards) } for x in shelves]
+            // The page may show all of a shelf just now, which isn't to become shorter.
+            let open = if s.open_shelf() is .Some(x) { x.to_owned() } else { Shelf { name: "" } }
+            s.home = [if !x.uri.is_empty() && x.uri == open.uri { open.clone() } else { Shelf { cards: without_liked(x.cards), ..x.clone() } } for x in shelves]
+            s.home_chips = chips
+            if s.home_part != part { s.scroll.insert("home", 0.0) }
+            s.home_part = part
         }
         .Found { text, songs: xs, shelves, trouble } => {
             if text != s.query.trim() { return }
@@ -131,6 +141,7 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             let sel: Set<str> = Set.new()
             for m in s.sel.items_view() { sel.insert(names.get_cloned(m) ?? m.clone()) }
             s.sel = sel
+            s.want_offers()
         }
         .Failed { ticket, why } => {
             s.lib.failed(ticket)
@@ -147,6 +158,22 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.looks.rev += 1
             s.looks.at = s.looks.all.find_index({ x => x.id == was }) ?? 0
         }
+        // Another link may have opened a window since.
+        .PageOf(uri) => if s.dialog is .Some(_) {} else if uri.is_empty() { s.say("Bloodify can't open this link", .Plain, mut cmds) } else { s.go(.List(uri)) }
+        .SoloDevice(device) => {
+            s.solo.device = device
+            // Spotify doesn't tell of a Jam of ours while its device is away: after a new start it is looked for once more.
+            if s.jam.now is .None && !s.jam.busy && !s.solo.device.is_empty() { s.asks.push(.Jam(.Look)) }
+            s.jam_go()
+        }
+        .Jam { now, trouble, answer } => s.jam_news(now, trouble, answer, mut cmds)
+        .JamLine(line) => if s.jam.now is .Some(_) {
+            s.jam.line = line
+            s.right_scroll = std.f32.min(s.right_scroll, s.line_most())
+        }
+        .JamAsked(asked) => s.jam.asked = asked
+        .Alike { list, songs, mix } => s.alike_here(list, songs, mix)
+        .WentOn { of, songs, why } => s.went_on(of, songs, why, mut cmds)
         .Pretend => {
             let p = pretend_state()
             s.lib = p.lib
@@ -185,7 +212,7 @@ priv fn State.list_here(mut s: State, uri: str, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// The music stops on this song, and the window says why until something plays.
-priv fn State.stand_still(mut s: State, refused: Refused, why: str) {
+fn State.stand_still(mut s: State, refused: Refused, why: str) {
     s.play.loading = false
     s.play.on = false
     s.play.trouble = if refused == .No { why.clone() } else { "Not played" }
@@ -251,6 +278,7 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
             s.say("Paused: the headphones are gone", .Plain, mut cmds)
         }
         .Primed => {}
+        .Guest { ticket, song } => s.jam_song(ticket, song)
         .Elsewhere(on) => s.play.on = on
         .Thin(on) => {
             let is = on && s.play.on

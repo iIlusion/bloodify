@@ -51,7 +51,7 @@ priv fn State.songs_used(s: State, mut out: Set<u32>) {
     for ds in [s.undos.view_of(), s.redos.view_of()] { for d in ds { d.back.songs(mut out) } }
     if s.play.song is .Some(n) { out.insert(n) }
     if s.words_of is .Some(n) { out.insert(n) }
-    let many: Vec<Vec<u32>> = [q.context.clone(), s.found.songs.clone()]
+    let many: Vec<Vec<u32>> = [q.context.clone(), s.found.songs.clone(), s.offers.songs.clone()]
     if s.menu is .Some(m) { many.push(m.songs.clone()) }
     if s.adder is .Some(a) { many.push(a.songs.clone()) }
     if s.palette is .Some(p) { many.push(p.adding.clone()) }

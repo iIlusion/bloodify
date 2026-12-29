@@ -21,6 +21,9 @@ pub const SEE_H: f32 = 64.0
 /// The line "Popular" over an artist's songs.
 pub const POPULAR_H: f32 = 74.0
 pub const LINE_ROW: f32 = 60.0
+/// Above and below the songs that are recommended under a playlist.
+pub const OFFERS_TOP: f32 = 104.0
+pub const OFFERS_FOOT: f32 = 60.0
 /// Above the first song in the queue's panel.
 pub const LINE_TOP: f32 = 188.0
 
@@ -160,6 +163,9 @@ pub const LIFE_H: f32 = 62.0 + 72.0 + 40.0
 pub fn State.sees_life(s: State) -> bool { s.on_artist() && (if s.open_list() is .Some(l) { !l.about.is_empty() } else { false }) }
 pub fn State.sees_liked(s: State) -> bool { s.on_artist() && s.liked_here > 0 }
 
+/// How many songs are recommended under the page's list. Not while it is searched.
+pub fn State.offers_here(s: State) -> u64 { if s.filter.is_empty() && s.place is .List(u) && s.offers.list == u { std.num.min(s.offers.songs.len(), OFFERS) } else { 0 } }
+
 /// The credits' lines, one under the other, and the room they have.
 pub fn credit_h(l: CreditLine) -> f32 { if l.head { 52.0 } else if l.roles.is_empty() { 32.0 } else { 50.0 } }
 pub fn credits_h(ls: Vec<CreditLine>) -> f32 {
@@ -171,6 +177,7 @@ pub fn State.credits_room(s: State) -> f32 { std.f32.min(std.f32.max(credits_h(s
 
 /// The shelf the page shows all of.
 pub fn State.open_shelf(s: State) -> Option<view Shelf> from { s } {
+    if s.place is .Shelf { of, .. } && of.starts_with(SECTION) { for i in 0..s.home.len() { if s.home[i].uri == of { return s.home.get_view(i) } } }
     if s.place is .Shelf { of, name } && s.lib.list(of) is .Some(l) { for i in 0..l.shelves.len() { if l.shelves[i].name == name { return l.shelves.get_view(i) } } }
     .None
 }
@@ -207,7 +214,7 @@ pub fn State.sorted(s: State) -> Option<Sorted> { if s.place is .List(u) { s.sor
 pub fn State.page(s: State) -> Page {
     let w = s.inner_w()
     match s.place {
-        .Home => Page { hero: s.home_hero(), shelves: [shelf_height(w, x.cards.len(), false) for x in s.home] }
+        .Home => Page { hero: s.home_hero(), shelves: [shelf_height(w, x.cards.len(), false) + 18.0 for x in s.home] }
         .Search => {
             if !s.found.trouble.is_empty() { return Page { hero: 420.0 } }
             Page { hero: PAGE_TOP, head: if s.found.songs.is_empty() { 0.0 } else { 58.0 }, rows: s.row_count(), shelves: if s.found.whole { [] } else { [shelf_height(w, x.cards.len(), false) for x in s.found.shelves] } }
@@ -217,7 +224,7 @@ pub fn State.page(s: State) -> Page {
         .Shelf { .. } => {
             let (k, size) = cards(w)
             let n = if s.open_shelf() is .Some(x) { x.cards.len() } else { 0 }
-            Page { hero: PAGE_TOP + 96.0, shelves: [size + 74.0 for _ in 0..(n + k - 1) / k] }
+            Page { hero: PAGE_TOP + 96.0, shelves: [size + 88.0 for _ in 0..(n + k - 1) / k] }
         }
         .Settings => Page { hero: 1543.0 + s.folders.len().to_f32() * 40.0 }
         .List(_) => {
@@ -226,16 +233,17 @@ pub fn State.page(s: State) -> Page {
             if s.sees_liked() { shelves.push(LIKED_H) }
             if s.open_list() is .Some(l) { for x in l.shelves { shelves.push(shelf_height(w, x.cards.len(), false)) } }
             if s.sees_life() { shelves.push(LIFE_H) }
+            if s.offers_here() > 0 { shelves.push(OFFERS_TOP + s.offers_here().to_f32() * ROW + OFFERS_FOOT) }
             Page { hero: s.hero_h(), head: if s.open_list() is .None { 0.0 } else if s.on_artist() { POPULAR_H } else { HEAD }, rows: s.row_count(), shelves }
         }
     }
 }
 
-/// The head of Home: a greeting, and what was heard last in two lines of tiles.
+/// The head of Home: Spotify's chips, or a greeting without them, and what was heard last in two lines of tiles.
 pub fn State.home_hero(s: State) -> f32 {
-    if s.recent.is_empty() { return if s.home.is_empty() { 488.0 } else { 178.0 } }
+    if s.recent.is_empty() { return if !s.home_chips.is_empty() { PAGE_TOP + 52.0 } else if s.home.is_empty() { 488.0 } else { 178.0 } }
     let n = std.num.min(s.recent.len(), 2 * s.tiles())
-    160.0 + ((n + s.tiles() - 1) / s.tiles()).to_f32() * 76.0 + 20.0
+    (if s.home_chips.is_empty() { 160.0 } else { PAGE_TOP + 52.0 }) + ((n + s.tiles() - 1) / s.tiles()).to_f32() * 76.0 + 20.0
 }
 pub fn State.tiles(s: State) -> u64 { if s.inner_w() > 860.0 { 4 } else if s.inner_w() > 620.0 { 3 } else { 2 } }
 
@@ -257,10 +265,29 @@ pub fn State.side_most(s: State) -> f32 {
 /// The queue's panel: the person's own line, a title, the rest of the list.
 pub fn State.line_top(s: State, own: bool) -> f32 {
     let mine = s.queue.mine.len()
-    if own || mine == 0 { LINE_TOP } else { LINE_TOP + mine.to_f32() * LINE_ROW + 44.0 }
+    let top = LINE_TOP + s.jam_high()
+    if own || mine == 0 { top } else { top + mine.to_f32() * LINE_ROW + 44.0 }
 }
+/// How many rows of the Jam's queue somebody has put there, and how many come after them.
+pub fn State.jam_rows(s: State) -> (u64, u64) {
+    let asked = s.jam.line.filter({ x => x.queued }).len()
+    (asked, s.jam.line.len() - asked)
+}
+/// The top of a row of the Jam's; between the two kinds lies one more head.
+pub fn State.jam_top(s: State, i: u64) -> f32 {
+    let (asked, _) = s.jam_rows()
+    LINE_TOP + i.to_f32() * LINE_ROW + if asked > 0 && i >= asked { 44.0 } else { 0.0 }
+}
+/// What the Jam's rows take up above our own queue, each kind with the head of what follows.
+pub fn State.jam_high(s: State) -> f32 {
+    let (asked, after) = s.jam_rows()
+    (asked + after).to_f32() * LINE_ROW + (if asked > 0 { 44.0 } else { 0.0 }) + (if after > 0 { 44.0 } else { 0.0 })
+}
+/// The height in which the queue rolls: the Jam's card stands above it.
+pub fn State.line_h(s: State) -> f32 { std.f32.max(s.main_h() - s.jam_room(), 0.0) }
 pub fn State.line_most(s: State) -> f32 {
-    std.f32.max(s.line_top(false) + s.queue.rest.len().to_f32() * LINE_ROW + 24.0 - s.main_h(), 0.0)
+    if s.jam_led() { return std.f32.max(LINE_TOP + s.jam_high() - 20.0 - s.line_h(), 0.0) }
+    std.f32.max(s.line_top(false) + s.queue.rest.len().to_f32() * LINE_ROW + 24.0 - s.line_h(), 0.0)
 }
 
 /// The line of a list at `x`, `y`: of the library, the page or the queue.
@@ -268,16 +295,18 @@ pub fn State.spot_at(s: State, x: f32, y: f32) -> Spot {
     if y >= s.h - BAR_H { return .Nothing }
     if x < s.side_w() { return if s.side_at(x, y) is .Some((k, _)) && k < s.shelf.len() { .Side(s.shelf[k].i) } else { .Nothing } }
     if s.right_w() > 0.0 && x > s.w - s.right_w() {
-        if !(s.right is .Queue) { return .Nothing }
+        if !(s.right is .Queue) || s.jam_led() || y < s.jam_room() { return .Nothing }
         for (own, those) in [(true, s.queue.mine.clone()), (false, s.queue.rest.clone())] {
-            let z = y + s.right_scroll - s.line_top(own)
+            let z = y - s.jam_room() + s.right_scroll - s.line_top(own)
             if z >= 0.0 && z / LINE_ROW < those.len().to_f32() { return .Line(those[(z / LINE_ROW).to_u64()].key) }
         }
         return .Nothing
     }
     if y < s.over_h() { return .Nothing }
     let z = y + s.off() - s.page().top_of_row(0)
-    if z >= 0.0 && z / ROW < s.row_count().to_f32() { .Row((z / ROW).to_u64()) } else { .Nothing }
+    if z >= 0.0 && z / ROW < s.row_count().to_f32() { return .Row((z / ROW).to_u64()) }
+    let t = z - s.row_count().to_f32() * ROW - OFFERS_TOP
+    if t >= 0.0 && t / ROW < s.offers_here().to_f32() { .Offer((t / ROW).to_u64()) } else { .Nothing }
 }
 
 /// Where things dragged to `x`, `y` would land.
@@ -295,10 +324,11 @@ pub fn State.target(s: State, d: Drag) -> Target {
         return .Nowhere
     }
     if (s.right is .Queue) && d.x > s.w - s.right_w() {
-        let y = d.y + s.right_scroll
+        let y = d.y - s.jam_room() + s.right_scroll
         let mine = s.queue.mine.len()
-        if y < s.line_top(true) + mine.to_f32() * LINE_ROW + 22.0 || mine == 0 && y < LINE_TOP {
-            let i = std.f32.max(y - LINE_TOP + LINE_ROW * 0.5, 0.0) / LINE_ROW
+        if s.jam_led() { return .Nowhere }
+        if y < s.line_top(true) + mine.to_f32() * LINE_ROW + 22.0 || mine == 0 && y < s.line_top(true) {
+            let i = std.f32.max(y - s.line_top(true) + LINE_ROW * 0.5, 0.0) / LINE_ROW
             if i.to_u64() < mine { return .Line(s.queue.mine[i.to_u64()].key) }
             return .LineEnd
         }

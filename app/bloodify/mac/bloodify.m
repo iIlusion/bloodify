@@ -646,6 +646,8 @@ void bl_folder(void) {
         if (r == NSModalResponseOK) for (NSURL *u in p.URLs) { [g_paths addObject:u.path]; say(40, 0); }
     }];
 }
+// shortcut: Spotify's links open Bloodify on Windows only, until Info.plist names them and their Apple event is heard here.
+void bl_links(void) {}
 
 // While something plays, macOS must not put the player to sleep.
 static id<NSObject> g_busy;

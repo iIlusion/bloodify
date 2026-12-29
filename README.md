@@ -25,7 +25,9 @@ Bloodify finds out as you sign in, says so, and offers another way: **Settings �
 3. Choose "Bloodify" once among the devices in Spotify, in the app or the web player.
 4. Allow System Audio Recording, if you want the visualizers and the equalizer. Only Soloist is heard, and nothing is recorded.
 
-It needs Premium, takes some more memory, and Spotify may refuse single accounts there too.
+It needs Premium, takes some more memory, and Spotify may refuse single accounts there too. Spotify's own app is needed for step 3 only: afterwards it can stay closed.
+
+With Soloist there is a **Jam** too: the button with the two people starts one and copies its link, or joins somebody else's by theirs. A link pasted into the search opens it as well. All hear the same songs and can put some in. Those go first, then your own queue goes on. Beside the song and above the queue stands who is in it, and the queue says who has added what.
 
 ## Install
 
@@ -46,7 +48,8 @@ To check the download: `shasum -a 256 -c Bloodify-0.2.2-arm64.dmg.sha256`
 - Search from every page
 - Make, rename, reorder and delete playlists; add and remove songs; drag and drop; undo with ⌘Z
 - Sort a list by its column titles, and find in it
-- A queue you can reorder, shuffle, repeat, song radio
+- Songs recommended under your playlists, and smart shuffle, which mixes such songs in: press Shuffle twice
+- A queue you can reorder, shuffle, repeat, song radio; when a list is over, songs like it go on, as Spotify chooses them
 - Lyrics that follow the song, when Spotify has them; scroll through them, click a line to go there
 - A ten-band equalizer with presets
 - Songs from folders on your Mac: MP3, AAC, ALAC, FLAC, WAV, AIFF
@@ -74,7 +77,7 @@ The library in these pictures is made up.
 | ⌘ F | find in this list |
 | V | the visualizer, and back |
 | L Q E P | lyrics, queue, equalizer, now playing |
-| S R M | shuffle, repeat, mute |
+| S R M | shuffle (again: smart shuffle), repeat, mute |
 | A | add the song to a playlist |
 | ⌘ N | new playlist |
 | ⌘ [ ⌘ ] | back, forward; the side buttons of a mouse too |
@@ -122,12 +125,14 @@ You need Xcode and Blood 0.0.23 ([how to install Blood](https://blood-lang.org))
 You need Windows 11 on an x86-64 processor with AVX2 (nobody has tried Windows 10), Blood 0.0.23, LLVM's `clang` and `lld-link`, and the C++ build tools of Visual Studio.
 
     powershell -ExecutionPolicy Bypass -File app\bloodify\build.ps1      # makes out\Bloodify\Bloodify.exe
+    powershell -ExecutionPolicy Bypass -File app\bloodify\release.ps1    # packs a zip and an installer into out\release; needs Inno Setup 6
 
 It does what it does on the Mac, with Ctrl for ⌘ and F11 for full screen. Some things differ:
 
 - The sign-in and Soloist's key are in `%LOCALAPPDATA%\Bloodify`, enciphered for your Windows account; so is everything else it keeps.
 - Songs from folders: MP3, AAC and ALAC (`.m4a`), FLAC and WAV; not `.aac`, AIFF and CAF.
 - Soloist needs no permission to be heard. While Bloodify plays its sound, Windows' volume mixer has it at nearly nothing: that is meant so.
+- Spotify's links (songs, lists, Jams) can open Bloodify from the browser. The installer has a tick for it, and the settings a button; Windows then asks which program to use.
 - There is no menu bar, and closing the window ends Bloodify: the music doesn't go on without it.
 - On battery the visualizer is drawn by the graphics chip of the screen it is on, so that a laptop's strong one can sleep.
 

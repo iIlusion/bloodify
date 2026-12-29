@@ -25,6 +25,8 @@ pub enum Spot {
     Side(u64)
     /// An entry in line, by its key.
     Line(u64)
+    /// One of the songs recommended under the page's playlist.
+    Offer(u64)
     Card(str)
     Now
 }
@@ -127,6 +129,8 @@ pub enum Msg {
     Palette
     /// All of an artist's popular songs, or the first five.
     Popular
+    /// One of the chips on Home.
+    HomePart(str)
     /// Every key, or away with them.
     AllKeys
     CreditsRoll(f32)
@@ -161,10 +165,21 @@ pub enum Msg {
     DialogText(str)
     DialogAbout(str)
     DialogOk
+    JamOpen
+    JamStart
+    JamText(str)
+    JamJoin
+    JamLeave
+    JamCopy
+    /// Its card beside the song is folded up, or opened again.
+    JamFold
     NewList
     NewListOf(Vec<u32>)
     AddSongs { list: str, songs: Vec<u32> }
     PlaySong(u32)
+    /// A recommended song goes into the playlist; others are recommended.
+    OfferAdd(u32)
+    OffersNew
     SearchFor(str)
     /// Shows all songs that were found, or the first ones again.
     FoundWhole
@@ -176,6 +191,10 @@ pub enum Msg {
     AddFolder
     /// The folder with the person's own visuals, in the Finder.
     OwnVisuals
+    /// A link of Spotify's, from the browser or put into the search.
+    OpenLink(str)
+    /// Windows is to open such links with Bloodify.
+    TakeLinks
     /// Takes the kept songs off the disk.
     ClearSongs
     DropFolder(u64)
@@ -234,7 +253,9 @@ pub enum Dialog {
     /// Who made a song; what is known of it is in `credits`.
     Credits
     /// About the artist whose page is open.
-    Life
+    Life,
+    /// Hearing together; what is known of it is in `jam`.
+    Jam
 }
 
 /// The credits of the song `uri`; no lines and no `trouble` while they are on their way.
@@ -350,6 +371,10 @@ pub struct SoloView {
     pub waited: u64 = 0
     /// The song that plays now is Soloist's.
     pub now: bool = false
+    /// Its name at Spotify, once it has signed in.
+    pub device: str = ""
+    /// It has begun a song of somebody in the Jam: the player here makes way.
+    pub taken: bool = false
 }
 @derive(Copy, Eq, Show) pub enum SoloStep { Key, Fetch, Pair, Hear, Done, Bad }
 
@@ -388,6 +413,16 @@ pub struct Slider { pub name: str, pub label: str, pub min: f32, pub max: f32, p
 /// The control that every visual with colours has: they come from the cover.
 pub const FROM_COVER: str = "~cover"
 
+/// Songs that Spotify recommends for a playlist of the person's; the first `OFFERS` of them show.
+pub struct Offers {
+    pub list: str = ""
+    pub songs: Vec<u32> = []
+    /// All that came for this list, so that none comes twice.
+    pub seen: Vec<str> = []
+    pub busy: bool = false
+}
+pub const OFFERS: u64 = 10
+
 pub struct State {
     pub lib: Library = Library {}
     pub queue: Queue = Queue {}
@@ -401,6 +436,7 @@ pub struct State {
     /// How many songs of the artist whose page is open are liked.
     pub liked_here: u64 = 0
     pub credits: CreditsView = CreditsView {}
+    pub jam: JamView = JamView {}
     /// Whether all of an artist's popular songs show, or the first five.
     pub popular_all: bool = false
     pub back: Vec<Place> = []
@@ -432,6 +468,9 @@ pub struct State {
     /// Whether the song's panel comes back when the queue or the lyrics go.
     pub panel: bool = true
     pub home: Vec<Shelf> = []
+    pub home_chips: Vec<(str, str)> = []
+    pub home_part: str = ""
+    pub home_asked_ms: i64 = 0
     pub recent: Vec<Card> = []
     pub query: str = ""
     /// The keyboard is in the search field, and nothing is written there yet: what was searched before shows.
@@ -505,6 +544,11 @@ pub struct State {
     pub ready: Option<(u64, u64)> = .None
     /// A list to play as soon as it is here, and whether mixed.
     pub when_here: Option<(str, bool)> = .None
+    /// The last song of a list, while what goes on after it is asked for.
+    pub going_on: str = ""
+    /// What smart shuffle mixes in is asked for.
+    pub mixing: bool = false
+    pub offers: Offers = Offers {}
     pub w: f32 = 1280.0
     pub h: f32 = 820.0
     pub focused: bool = true
@@ -516,6 +560,8 @@ pub struct State {
     pub asks: Vec<Ask> = []
     pub orders: Vec<Order> = []
     pub wishes: Vec<Wish> = []
+    /// A link that came before the sign-in was through.
+    pub link: str = ""
     /// A song that was pressed and may be played next moment.
     pub warm: str = ""
     /// How long the last song took from the click to the first sound, in ms.
@@ -550,9 +596,10 @@ pub enum Ask {
     Side
     /// Pictures for these playlists, which have none of their own.
     Dress(Vec<str>)
-    Home
+    /// Spotify's home page, or the part of it behind one of its chips.
+    Home(str)
     List(str)
-    /// More of an artist's shelf than their page asks for.
+    /// More of an artist's shelf than their page asks for, or all of one on Home.
     Shelf { of: str, name: str }
     Find { text: str }
     Words(str)
@@ -561,12 +608,20 @@ pub enum Ask {
     TakeBack { ticket: u64, of: u64 }
     Folders(Vec<str>)
     Radio(str)
+    /// The page that this song or episode is on.
+    PageOf(str)
     /// Whether Spotify gives this account song keys, when there is nothing else to do.
     TryKeys
+    /// What Spotify would play after a list, `of` its last song: the list ("" for none), and what was heard before, the latest last.
+    GoOn { of: str, list: str, heard: Vec<str> }
+    /// Songs that would fit into a list, or where Spotify doesn't know it to these `songs`, but none of `skip`: for smart
+    /// shuffle to `mix` in, or to recommend.
+    Alike { list: str, songs: Vec<str>, skip: Vec<str>, most: u64, mix: bool }
     /// How much the kept songs take, after clearing them or not.
     Kept { clear: bool }
     /// In which of the person's playlists these songs are.
     Where { ticket: u64, songs: Vec<str> }
+    Jam(JamWish)
 }
 
 /// What the library's thread answers.
@@ -584,7 +639,8 @@ pub enum News {
     More { uri: str, rows: Vec<Row>, songs: Vec<Song> }
     ListFailed { uri: str, why: str }
     Shelf { of: str, shelf: Shelf }
-    Home { recent: Vec<Card>, shelves: Vec<Shelf> }
+    /// `chips` are the parts Spotify has of it: an address and a word each; `part` is the one this is, "" for all.
+    Home { recent: Vec<Card>, shelves: Vec<Shelf>, chips: Vec<(str, str)>, part: str }
     Found { text: str, songs: Vec<Song>, shelves: Vec<Shelf>, trouble: str }
     Words { uri: str, words: Words }
     Credits { uri: str, lines: Vec<CreditLine>, trouble: str }
@@ -602,8 +658,18 @@ pub enum News {
     KeysGiven(bool)
     Solo { state: SoloState, hears: Hears }
     SoloKeyBad
+    SoloDevice(str)
+    /// Where a song lies that was asked for by its address, or "".
+    PageOf(str)
+    /// `answer` when it was asked for; otherwise it has changed at Spotify.
+    Jam { now: Option<JamNow>, trouble: str, answer: bool }
+    /// What comes next in it, and of the rows that people have put there, by whom: a row's name and a user name.
+    JamLine(Vec<JamSong>)
+    JamAsked(Vec<(str, str)>)
     /// The made-up library, whole.
     Pretend
+    WentOn { of: str, songs: Vec<Song>, why: str }
+    Alike { list: str, songs: Vec<Song>, mix: bool }
 }
 
 /// What the player tells.
@@ -621,6 +687,8 @@ pub enum Told {
     Thin(bool)
     /// The song from the last time waits ready.
     Primed
+    /// Somebody in the Jam chose this, and it plays.
+    Guest { ticket: u64, song: Song }
 }
 
 /// For the player. A `ticket` names one playing of a song; answers carry it.
@@ -639,6 +707,6 @@ pub enum Order {
 
 /// For macOS.
 @derive(Eq)
-pub enum Wish { Fullscreen, Copy(str), Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details,
+pub enum Wish { Fullscreen, Copy(str), Folder, Links, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details,
     /// The clipboard is looked at once, for a key.
     PasteKey, WatchKey }

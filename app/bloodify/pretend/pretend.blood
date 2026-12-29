@@ -91,7 +91,7 @@ pub fn pretend_home() -> Vec<Shelf> {
     let made: Vec<Card> = []
     for i in 0..mixes.len() { made.push(Card { uri: "spotify:playlist:mix$i", name: mixes[i].0.clone(), note: mixes[i].1.clone(), cover: pretend_cover(mixes[i].2) }) }
     let people = [Card { uri: "spotify:artist:p$k", name: BY_MADE[k].clone(), cover: pretend_cover(k * 3 + 1) } for k in [0u64, 3, 6, 5, 13, 15, 16, 19]]
-    [Shelf { name: "Made for you", cards: made }, Shelf { name: "New releases", cards: pretend_albums(13, 8) }, Shelf { name: "Artists you follow", cards: people }]
+    [Shelf { name: "Made for you", cards: made, uri: "${SECTION}made", about: "Fresh every day" }, Shelf { name: "More like Nova Kline", cards: pretend_albums(13, 8), uri: "${SECTION}new", about: "More like", artist: people[0].clone() }, Shelf { name: "Artists you follow", cards: people, uri: "${SECTION}people" }]
 }
 
 pub fn pretend_recent() -> Vec<Card> {
@@ -111,7 +111,7 @@ pub fn pretend_words() -> Vec<Verse> {
 
 /// The app in the middle of things.
 pub fn pretend_state() -> State {
-    let s = State { lib: pretend_library(), home: pretend_home(), recent: pretend_recent(), who: .In { name: "you" }, today_ms: 1_798_100_000_000, hour: 21 }
+    let s = State { lib: pretend_library(), home: pretend_home(), home_chips: [("music-chip", "Music"), ("podcasts-chip", "Podcasts")], recent: pretend_recent(), who: .In { name: "you" }, today_ms: 1_798_100_000_000, hour: 21 }
     if s.lib.list("spotify:playlist:p0") is .Some(l) {
         let songs = [r.song for r in l.rows]
         s.queue.start("spotify:playlist:p0", l.name, songs, .Some(2))

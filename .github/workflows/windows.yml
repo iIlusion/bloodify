@@ -28,15 +28,15 @@ jobs:
         id: pack
         shell: pwsh
         run: |
-          $version = [regex]::Match((Get-Content app\bloodify\win\bloodify.c -Raw), '#define VERSION "([^"]+)"').Groups[1].Value
-          $mac = [regex]::Match((Get-Content app\bloodify\build.sh -Raw), 'version=([0-9.]+)').Groups[1].Value
-          if (-not $version -or $version -ne $mac) { throw "win/bloodify.c says $version, build.sh says $mac" }
-          $name = "Bloodify-$version-windows-x86_64.zip"
-          New-Item -ItemType Directory -Force out\release | Out-Null
-          Compress-Archive out\Bloodify "out\release\$name"
-          $hash = (Get-FileHash "out\release\$name" -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText("$PWD\out\release\$name.sha256", "$hash  $name`n")
-          "name=$name" >> $env:GITHUB_OUTPUT
+          $ErrorActionPreference = 'Stop'
+          $inno = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe -OutFile $inno -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash $inno -Algorithm SHA256).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') { throw 'Inno Setup is not what it was' }
+          Start-Process -Wait $inno -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/PORTABLE=1', "/DIR=$env:RUNNER_TEMP\inno"
+          $env:ISCC = "$env:RUNNER_TEMP\inno\ISCC.exe"
+          powershell -NoProfile -ExecutionPolicy Bypass -File app\bloodify\release.ps1
+          if ($LASTEXITCODE) { exit 1 }
+          "name=$((Get-Item out\release\*.zip).BaseName)" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pack.outputs.name }}

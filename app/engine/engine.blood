@@ -381,6 +381,7 @@ fn note_told(x: bloodify.Told) needs { EngineLog } {
         .Unplugged => "the output is gone: paused"
         .Elsewhere(on) => if on { "played on elsewhere" } else { "paused elsewhere" }
         .Primed => "the last song waits ready"
+        .Guest { ticket, .. } => "playing ${named(ticket)} is what somebody in the Jam chose"
         .Thin(on) => if on { "the song doesn't come fast enough" } else { "the song comes again" }
     })
 }
@@ -453,7 +454,7 @@ fn Engine.welcome(mut e: Engine, i: u64) needs { EngineMac } {
     say(line, .Hello { version: bloodify.wire.VERSION, id: line, kept: bloodify.wire.kept_of(mut e.s), guest: e.s.guest, asking: e.s.who is .Asking, no_entry: e.s.no_entry.clone(), offline: e.s.offline, folders: e.s.folders.clone() })
     match e.s.who { .In { name } => say(line, .News { news: .SignedIn { name: name.clone() }, numbers: [] }), .Out | .Waiting => say(line, .News { news: .SignedOut, numbers: [] }), _ => {} }
     say(line, .News { news: .Side { side: e.s.lib.side.clone(), whole: true }, numbers: [] })
-    say(line, .News { news: .Home { recent: e.s.recent.clone(), shelves: e.s.home.clone() }, numbers: [] })
+    say(line, .News { news: .Home { recent: e.s.recent.clone(), shelves: e.s.home.clone(), chips: e.s.home_chips.clone(), part: e.s.home_part.clone() }, numbers: [] })
     // The list that plays goes first: its songs have numbers then, and the queue is only those.
     if e.s.queue.context.len() > 50 {
         let from = e.s.queue.from.clone()
@@ -522,6 +523,8 @@ fn Engine.hear(mut e: Engine, line: u64, move m: bloodify.wire.FromPage, wanted:
                         e.all(.Folders(xs.clone()))
                     }
                 }
+                // The answer comes to the state here, not to the page's.
+                .GoOn { of, .. } => e.s.going_on = of.clone()
                 .SignIn => {
                     e.s.guest = false
                     e.s.who = .Waiting

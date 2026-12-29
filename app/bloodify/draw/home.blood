@@ -4,9 +4,16 @@ namespace bloodify
 fn draw_home_head(mut v: ui.View<Msg>, look: Look, s: State) {
     v.col("h", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
         let hello = if s.hour < 5 { "Still up" } else if s.hour < 12 { "Good morning" } else if s.hour < 18 { "Good afternoon" } else { "Good evening" }
-        v.text_box("hello", hello, .Fill, px(60.0), v.style(type_of(50.0 * look.title, TITLES, 0xffffff)))
-        v.describe_heading()
-        v.spacer("s", .Fill, px(16.0))
+        if s.home_chips.is_empty() {
+            v.text_box("hello", hello, .Fill, px(60.0), v.style(type_of(50.0 * look.title, TITLES, 0xffffff)))
+            v.describe_heading()
+            v.spacer("s", .Fill, px(16.0))
+        } else {
+            v.row("chips", ui.Box { h: px(52.0), gap: 8.0 }) { v =>
+                chip(mut v, "all", "All", s.home_part.is_empty(), .HomePart(""))
+                for c in s.home_chips { chip(mut v, c.0, c.1, s.home_part == c.0, .HomePart(c.0.clone())) }
+            }
+        }
         if s.recent.is_empty() && s.home.is_empty() {
             if s.who is .Guest {
                 nothing(mut v, s.way(), "guest", "music.note.list", on_pc("The songs on this Mac are here. With Spotify there is a good deal more.")) { v => pill(mut v, "in", "Sign in with Spotify", "", true, .SignIn) }
@@ -150,6 +157,13 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
                 symbol(mut v, s.way(), "i", "folder.fill", 20.0, 13.0, 2, ink(BLOOD))
                 line(mut v, "t", s.folders[i], .Fill, type_of(14.5, REGULAR, 0xc9bfc1))
                 icon(mut v, s.way(), "x", "xmark", "Remove the folder", 28.0, 11.0, DIM, .DropFolder(i))
+            }
+        }
+        if std.os.target() is .Windows {
+            v.rect("l7", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+            v.row("links", ui.Box { h: px(68.0), align: .Center }) { v =>
+                setting(mut v, "s", "Spotify's links", "Songs, lists and Jams from the browser open here, once you choose Bloodify for them in Windows")
+                pill(mut v, "b", "Choose", "", false, .TakeLinks)
             }
         }
         v.rect("l5", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })

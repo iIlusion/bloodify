@@ -1,0 +1,214 @@
+/// A Jam: others hear the same songs, and put theirs in. It lives at Spotify and plays through Soloist; what the others
+/// choose comes in as a song like any other, and Bloodify's own queue goes on after it.
+namespace bloodify
+
+/// Who is in it, as the window shows it.
+@derive(Eq, bind.Pack) pub struct JamPerson { pub name: str, pub user: str = "", pub picture: str = "", pub host: bool = false, pub me: bool = false }
+/// A song that comes next in it. `queued`: somebody has put it there; who, `JamView.asked` says by `uid`.
+@derive(bind.Pack) pub struct JamSong { pub uid: str, pub song: Song, pub queued: bool = false }
+@derive(Eq, bind.Pack) pub struct JamNow { pub mine: bool = false, pub link: str = "", pub people: Vec<JamPerson> = [] }
+
+/// For the library's thread; `device` is Soloist's.
+@derive(Eq, bind.Pack) pub enum JamWish { Look, Start { device: str }, Join { link: str, device: str }, Leave { device: str } }
+
+/// `wish` waits for Soloist to be there; `busy` until Spotify has answered.
+pub struct JamView { pub now: Option<JamNow> = .None, pub text: str = "", pub trouble: str = "", pub busy: bool = false, pub wish: Option<JamWish> = .None,
+    pub folded: bool = false, pub line: Vec<JamSong> = [], pub asked: Vec<(str, str)> = [] }
+
+/// Whether songs that are added go to all in the Jam.
+pub fn State.jamming(s: State) -> bool { s.jam.now is .Some(_) && s.solo.now }
+
+/// Whether what comes next is somebody else's to say, and our own queue waits.
+pub fn State.jam_led(s: State) -> bool { if s.jam.now is .Some(j) { !j.mine && (s.solo.now || !s.jam.line.is_empty()) } else { false } }
+
+/// Who has put this row into the Jam's queue, if they are still there.
+pub fn State.jam_who(s: State, uid: str) -> Option<JamPerson> {
+    let .Some(j) = s.jam.now else { return .None }
+    let .Some(i) = s.jam.asked.find_index({ a => a.0 == uid }) else { return .None }
+    let .Some(k) = j.people.find_index({ p => p.user == s.jam.asked[i].1 }) else { return .None }
+    .Some(j.people[k].clone())
+}
+
+/// Whose song it is, and who wanted it.
+fn State.jam_by(s: State, x: JamSong) -> str {
+    let .Some(p) = s.jam_who(x.uid) else { return x.song.by.clone() }
+    "${x.song.by} • added by ${if p.me { "you" } else { p.name }}"
+}
+
+fn State.jam_on(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .JamOpen => {
+            s.close_all()
+            s.jam.trouble = ""
+            // Soloist didn't come: it can be asked for once more.
+            if s.jam.wish is .Some(_) {
+                s.jam.wish = .None
+                s.jam.busy = false
+            }
+            s.dialog = .Some(.Jam)
+            if s.solo.done { s.solo_asks.push(.Start) }
+        }
+        .JamText(t) => {
+            s.jam.text = t.clone()
+            s.jam.trouble = ""
+        }
+        .JamStart => s.jam_ask(.Start { device: "" })
+        .JamJoin => if !s.jam.text.trim().is_empty() { s.jam_ask(.Join { link: s.jam.text.trim(), device: "" }) }
+        .JamLeave => s.jam_ask(.Leave { device: "" })
+        .JamFold => {
+            s.jam.folded = !s.jam.folded
+            s.right_scroll = std.f32.min(s.right_scroll, s.line_most())
+        }
+        .JamCopy => if s.jam.now is .Some(j) && !j.link.is_empty() {
+            s.wishes.push(.Copy(j.link.clone()))
+            s.say("Link copied", .Plain, mut cmds)
+        }
+        _ => {}
+    }
+}
+
+priv fn State.jam_ask(mut s: State, w: JamWish) {
+    if s.jam.busy { return }
+    s.jam.busy = true
+    s.jam.trouble = ""
+    s.jam.wish = .Some(w.clone())
+    s.jam_go()
+}
+
+/// Asks as soon as Soloist has said which device it is.
+fn State.jam_go(mut s: State) {
+    if s.solo.device.is_empty() && !(s.jam.wish is .Some(.Leave { .. })) { return }
+    let device = s.solo.device.clone()
+    match std.mem.replace(mut s.jam.wish, .None) {
+        .None => {}
+        .Some(w) => s.asks.push(.Jam(match w {
+            .Look => .Look
+            .Start { .. } => .Start { device }
+            .Join { link, .. } => .Join { link: link.clone(), device }
+            .Leave { .. } => .Leave { device }
+        }))
+    }
+}
+
+/// What Spotify says of it now; `answer` when we had asked.
+fn State.jam_news(mut s: State, now: Option<JamNow>, trouble: str, answer: bool, mut cmds: ui.Cmds<Msg>) {
+    if answer { s.jam.busy = false }
+    s.jam.trouble = trouble.clone()
+    if now == s.jam.now { return }
+    let (was, open) = (s.jam.now.clone(), s.dialog is .Some(.Jam))
+    s.jam.now = now.clone()
+    s.solo_asks.push(.Jam(if now is .Some(j) { .Some(j.mine) } else { .None }))
+    if now is .Some(j) {
+        s.jam.text = ""
+        if was is .Some(old) && !open {
+            for p in j.people { if !p.me && !old.people.any({ o => o.name == p.name }) { s.say("${p.name} is in the Jam", .Plain, mut cmds) } }
+        }
+    } else {
+        s.jam.line = []
+        s.jam.asked = []
+        s.right_scroll = std.f32.min(s.right_scroll, s.line_most())
+        s.say("The Jam is over", .Plain, mut cmds)
+    }
+}
+
+/// A song that somebody else in the Jam has chosen plays.
+fn State.jam_song(mut s: State, ticket: u64, song: Song) {
+    let n = s.lib.songs.find(song.uri) ?? s.lib.songs.put(song.clone())
+    s.playing = ticket
+    s.solo.taken = true
+    s.play = Play { song: .Some(n), on: true }
+    s.halt = .None
+    s.want_words()
+}
+
+const JAM_ROW: f32 = 40.0
+/// More are counted only.
+const JAM_ROWS: u64 = 8
+
+/// One of them: the picture, the name, and what they are here.
+fn jam_person(mut v: ui.View<Msg>, look: Look, p: JamPerson) {
+    cover(mut v, look, "p", p.picture, p.name, 32.0, 16.0)
+    line(mut v, "n", p.name, .Hug, type_of(15.0, MEDIUM, TEXT))
+    let what = if p.me && p.host { "you, the host" } else if p.me { "you" } else if p.host { "the host" } else { "" }
+    if !what.is_empty() { line(mut v, "w", what, .Hug, type_of(13.5, REGULAR, DIM)) }
+}
+
+/// In the card beside the song more are counted only.
+const CARD_ROWS: u64 = 5
+
+/// How high the card is; 0 without a Jam.
+pub fn State.jam_card_h(s: State) -> f32 {
+    let .Some(j) = s.jam.now else { return 0.0 }
+    if s.jam.folded { 60.0 } else { 104.0 + std.num.min(j.people.len(), CARD_ROWS + 1).to_f32() * JAM_ROW }
+}
+/// What it takes from the queue's panel, where it stays while the songs roll.
+pub fn State.jam_room(s: State) -> f32 { if s.jam.now is .Some(_) { s.jam_card_h() + 12.0 } else { 0.0 } }
+
+/// Who hears along, beside the song and above the queue.
+fn draw_jam_card(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
+    let .Some(j) = s.jam.now else { return }
+    let host = if j.people.find_index({ p => p.host }) is .Some(i) { j.people[i].name.clone() } else { "" }
+    v.col("jam", ui.Box { w: px(w), h: px(s.jam_card_h()), gap: 0.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 10.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.05)), clip_children: true }) }) { v =>
+        v.row("h", ui.Box { h: px(44.0), gap: 6.0, align: .Center }) { v =>
+            v.col("w", ui.Box { gap: 0.0 }) { v =>
+                line(mut v, "t", if j.mine { "Your Jam" } else if host.is_empty() { "Jam" } else { "$host's Jam" }, .Fill, type_of(15.5, HALF, TEXT))
+                line(mut v, "b", if j.people.len() == 1 { "1 person" } else { "${j.people.len()} people" }, .Fill, type_of(13.5, REGULAR, DIM))
+            }
+            if s.jam.folded { for i in 0..std.num.min(j.people.len(), 3) { v.row_ix(i, ui.Box { w: .Hug, h: px(32.0) }) { v => cover(mut v, look, "p", j.people[i].picture, j.people[i].name, 32.0, 16.0) } } }
+            icon(mut v, s.way(), "fold", if s.jam.folded { "chevron.down" } else { "chevron.up" }, if s.jam.folded { "Show who is in the Jam" } else { "Fold up" }, 32.0, 12.0, DIM, .JamFold)
+        }
+        if !s.jam.folded {
+            for i in 0..std.num.min(j.people.len(), CARD_ROWS + 1) {
+                v.row_ix(i, ui.Box { h: px(JAM_ROW), gap: 10.0, align: .Center }) { v =>
+                    if i == CARD_ROWS { line(mut v, "n", "and ${j.people.len() - CARD_ROWS} more", .Fill, type_of(14.5, REGULAR, DIM)) } else { jam_person(mut v, look, j.people[i]) }
+                }
+            }
+            v.row("deeds", ui.Box { h: px(44.0), gap: 8.0, align: .Center }) { v =>
+                if !j.link.is_empty() { pill_small(mut v, "copy", "Copy link", .JamCopy) }
+                pill_small(mut v, "out", if j.mine { "End for all" } else { "Leave" }, .JamLeave)
+            }
+        }
+    }
+}
+
+fn draw_jam(mut v: ui.View<Msg>, look: Look, s: State) {
+    draw_behind(mut v, 0.72)
+    let j = s.jam
+    let rows = if j.now is .Some(x) { std.num.min(x.people.len(), JAM_ROWS + 1) } else { 0 }
+    let w: f32 = std.f32.min(440.0, s.w - 40.0)
+    let h: f32 = if !s.solo.done { 200.0 } else if j.now is .Some(_) { 178.0 + rows.to_f32() * JAM_ROW } else { 224.0 }
+    let small = v.style(type_of(14.5, REGULAR, DIM))
+    float(mut v, "jam", (s.w - w) * 0.5, std.f32.max((s.h - h) * 0.4, 8.0), w, h) { v =>
+        v.col("in", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(24.0) }) { v =>
+            line(mut v, "t", "Jam", .Fill, type_of(21.0, BOLD, TEXT))
+            v.describe_heading()
+            if !s.solo.done {
+                v.text("a", "A Jam plays through Spotify's own small player. It has to be set up once.", small)
+            } else if j.now is .Some(x) {
+                line(mut v, "a", if !j.trouble.is_empty() { j.trouble } else if x.mine { "Whoever has the link can hear it and add songs." } else { "You hear what the Jam plays. Songs you add go to all." }, .Fill, type_of(14.5, REGULAR, if j.trouble.is_empty() { DIM } else { BRIGHT }))
+                v.col("who", ui.Box { h: px(rows.to_f32() * JAM_ROW) }) { v =>
+                    for i in 0..rows {
+                        v.row_ix(i, ui.Box { h: px(JAM_ROW), gap: 10.0, align: .Center }) { v =>
+                            if i == JAM_ROWS { line(mut v, "n", "and ${x.people.len() - JAM_ROWS} more", .Fill, type_of(14.5, REGULAR, DIM)) } else {
+                                jam_person(mut v, look, x.people[i])
+                            }
+                        }
+                    }
+                }
+            } else {
+                line(mut v, "a", if j.trouble.is_empty() { "Start one, or paste somebody's link to join theirs." } else { j.trouble }, .Fill, type_of(14.5, REGULAR, if j.trouble.is_empty() { DIM } else { BRIGHT }))
+                v.field("link", "Link of a Jam", j.text, ui.FieldSpec { h: px(42.0), style: v.style(ui.Style { radius: 9.0, bg: .Some(white(0.08)), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(14.0, 42.0, 15.5), font: ui.Font.sized(15.5, MEDIUM) }) }) { move t => .JamText(t) }
+                v.on_key(.Enter, ui.Mods {}, .JamJoin)
+                v.on_key(.Escape, ui.Mods {}, .Close)
+            }
+            v.row("deeds", ui.Box { h: .Fill, gap: 10.0, align: .End, justify: .End }) { v =>
+                if j.busy { spinner(mut v, "s", 24.0, ink(BLOOD)) }
+                pill(mut v, "no", "Close", "", false, .Close)
+                if !s.solo.done { pill(mut v, "yes", "Set it up", "", true, .SoloOpen) } else if j.now is .Some(x) {
+                    pill(mut v, "out", if x.mine { "End for all" } else { "Leave" }, "", false, .JamLeave)
+                    if !x.link.is_empty() { pill(mut v, "copy", "Copy link", "", true, .JamCopy) }
+                } else if j.text.trim().is_empty() { pill(mut v, "yes", "Start a Jam", "", true, .JamStart) } else { pill(mut v, "yes", "Join", "", true, .JamJoin) }
+            }
+        }
+    }
+}

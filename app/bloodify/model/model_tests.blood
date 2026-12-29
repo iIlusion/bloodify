@@ -87,6 +87,29 @@ test "shuffle plays every song once, and turning it off goes on where the song s
     assert q.rest.len() == 49 - at
 }
 
+test "smart shuffle mixes others in between, and the list stays whole" (seed: u64) {
+    let q = Queue { seed: seed + 1, shuffle: true, smart: true }
+    q.start("x:l", "List", [i.to_u32() for i in 0u64..20], .None)
+    assert q.wants_extras()
+    q.blend([3, 100, 101, 102])
+    // The one that is in the list already is none; the next song stays what it was.
+    assert !q.wants_extras() && q.rest.len() == 22 && [e.song for e in q.rest if e.extra] == [100, 101, 102]
+    assert q.rest[3].extra && q.rest[7].extra && q.rest[11].extra
+    for _ in 0u64..4 { let _ = q.next(true) }
+    let one = q.now
+    assert one is .Some(e) && e.extra
+    let _ = q.next(true)
+    assert q.back() is .Some(e) && e.extra
+    // Off again, with one of them playing: the list goes on after its own last song.
+    let row = q.past[q.past.len() - 1].place
+    q.smart = false
+    q.set_shuffle(false)
+    assert q.now == one && !q.rest.any({ e => e.extra })
+    assert q.rest.len() == 19 - row
+    q.start("x:m", "Other", [1, 2, 3], .None)
+    assert !q.past.any({ e => e.extra })
+}
+
 test "repeating" {
     let q = Queue { repeat: .One }
     q.start("l", "List", [1, 2], .None)

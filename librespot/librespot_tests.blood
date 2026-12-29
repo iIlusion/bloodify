@@ -140,3 +140,79 @@ test "an artist's overview: listeners, and a life without its HTML" {
     assert o.listeners == 7_555_702 && o.banner == "https://wide"
     assert o.bio == "Rock & roll with friends.\nIt's loud."
 }
+
+test "a Jam's word is found in every kind of link, and nothing else gets into an address" {
+    assert jam_token("https://open.spotify.com/socialsession/AbC123?si=x") == .Some("AbC123")
+    assert jam_token("spotify:socialsession:AbC123") == .Some("AbC123")
+    assert jam_token("<a href=\"https://open.spotify.com/socialsession/AbC123\">") == .Some("AbC123")
+    assert jam_token("https://open.spotify.com/socialsession/../me") == .None
+    assert jam_token("https://open.spotify.com/track/AbC123") == .None
+}
+
+test "a Jam is read in both spellings, and a message without people changes nothing" {
+    let old = "{\"session_id\":\"s1\",\"join_session_url\":\"https://x/sessions/join/Tok9\",\"session_owner_id\":\"o\",\"is_session_owner\":true,\"session_members\":[{\"id\":\"o\",\"username\":\"me\",\"display_name\":\"Me\"},{\"id\":\"g\",\"username\":\"guest\"}]}"
+    let new = "{\"sessionId\":\"s1\",\"joinSessionUrl\":\"https://x/sessions/join/Tok9\",\"sessionOwnerId\":\"o\",\"isSessionOwner\":true,\"sessionMembers\":[{\"id\":\"o\",\"username\":\"me\",\"displayName\":\"Me\"},{\"id\":\"g\",\"username\":\"guest\"}]}"
+    let a = read_jam(std.json.Value.parse_bytes(std.bytes.of_str(old))?, "me")
+    assert a == read_jam(std.json.Value.parse_bytes(std.bytes.of_str(new))?, "me")
+    let .Some(j) = a else { fail std.NotFound {} }
+    assert j.mine && j.link == "https://open.spotify.com/socialsession/Tok9" && j.members.len() == 2
+    assert j.members[0].is_me && j.members[0].is_host && j.members[1].name == "guest" && !j.members[1].is_host
+    assert jam_update(std.json.Value.parse_bytes(std.bytes.of_str("{\"reason\":\"USER_JOINED\",\"session\":$old}"))?, "me") is .Some(.Jam(.Some(x))) && x == j
+    assert jam_update(std.json.Value.parse_bytes(std.bytes.of_str("{\"reason\":\"SESSION_MEMBER_PAUSE_CHANGED\",\"session\":{\"session_id\":\"s1\"}}"))?, "me") is .None
+    assert jam_update(std.json.Value.parse_bytes(std.bytes.of_str("{\"reason\":\"SESSION_DELETED\"}"))?, "me") is .Some(.Jam(.None))
+}
+
+fn pair(k: str, x: str) -> Vec<u8> {
+    let e = proto.Writer.new()
+    e.string(1, k)
+    e.string(2, x)
+    e.finish()
+}
+
+test "who has put a song into the queue" {
+    let w = proto.Writer.new()
+    for (uri, uid, by) in [("spotify:track:a", "q0", "robin"), ("spotify:track:b", "c1", "")] {
+        let t = proto.Writer.new()
+        t.string(1, uri)
+        t.string(2, uid)
+        t.message(3, pair("provider", "queue"))
+        if !by.is_empty() { t.message(3, pair("queued_by", by)) }
+        w.message(20, t.finish())
+    }
+    let p = read_playing(w.finish())?
+    assert p.next == ["spotify:track:a", "spotify:track:b"] && p.asked == [("q0", "robin")]
+}
+
+test "Spotify's home page" {
+    let v = std.json.Value.parse("{\"data\":{\"home\":{\"homeChips\":[{\"id\":\"music-chip\",\"label\":{\"transformedLabel\":\"Music\"}}],\"sectionContainer\":{\"sections\":{\"items\":[{\"uri\":\"spotify:section:1\",\"data\":{\"__typename\":\"HomeShortsSectionData\"},\"sectionItems\":{\"items\":[{\"content\":{\"data\":{\"uri\":\"spotify:artist:4gzpq5DPGxSnKTe4SA8HAU\",\"profile\":{\"name\":\"Coldplay\"}}}}]}},{\"uri\":\"spotify:section:2\",\"data\":{\"__typename\":\"HomeGenericSectionData\",\"headerEntity\":{\"data\":{\"uri\":\"spotify:artist:4gzpq5DPGxSnKTe4SA8HAU\",\"profile\":{\"name\":\"Coldplay\"}}},\"title\":{\"transformedLabel\":\"More like Coldplay\",\"translatedBaseText\":\"More like {0}\"}},\"sectionItems\":{\"items\":[{\"content\":{\"data\":{\"uri\":\"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M\",\"name\":\"Hits\",\"description\":\"The <a href=x>best</a> &amp; more\",\"ownerV2\":{\"data\":{\"name\":\"Spotify\"}}}}},{\"content\":{\"data\":{\"__typename\":\"NotFound\"}}}]}},{\"uri\":\"spotify:section:3\",\"data\":{\"title\":{\"transformedLabel\":\"Empty\"}},\"sectionItems\":{\"items\":[]}}]}}}}}") ?? .Null
+    let h = read_home(v)
+    assert h.parts == [("music-chip", "Music")] && h.tiles[0].name == "Coldplay"
+    assert h.shelves.len() == 1 && h.shelves[0].name == "More like Coldplay" && h.shelves[0].about == "More like" && (h.shelves[0].artist is .Some(_)) && h.shelves[0].uri == "spotify:section:2"
+    assert h.shelves[0].cards.len() == 1 && h.shelves[0].cards[0].note == "The best & more" && h.shelves[0].cards[0].by.is_empty()
+}
+
+test "what goes on after a list" {
+    let a = Uri.parse("spotify:track:4uLU6hMCjMI75M1A2tKUQC")?
+    let b = Uri.parse("spotify:track:0VjIjW4GlUZAMYd2vXMi3b")?
+    let sent = autoplay_message(a, [b])
+    // Each address behind its field's number and its length.
+    assert sent.len() == 76 && sent[0] == 0x0A && sent[1] == 36 && sent[38] == 0x12
+    let told = "{\"pages\":[{\"tracks\":[{\"uri\":\"$a\"},{\"uri\":\"spotify:delimiter\"},{\"uri\":\"$b\"}]},{\"tracks\":[{\"uri\":\"$a\"}]}]}"
+    assert songs_in(std.bytes.of_str(told), "a test")? == [a, b]
+}
+
+test "what fits into a list" {
+    let a = Uri.parse("spotify:track:4uLU6hMCjMI75M1A2tKUQC")?
+    let list = Uri.parse("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M")?
+    let sent = std.json.Value.parse(alike_message(.Some(list), [], [a, a], 30))?
+    assert text_at(sent, "playlistURI") == list.text() && count_at(sent, "trackIDs") == 0 && count_at(sent, "trackSkipIDs") == 2 && text_at(sent, "trackSkipIDs/0") == a.id.text()
+    assert text_at(std.json.Value.parse(alike_message(.None, [a], [], 5))?, "trackIDs/0") == a.id.text()
+    let told = "{\"recommendedTracks\":[{\"id\":\"${a.id.text()}\",\"name\":\"x\"},{\"id\":\"\"},{\"id\":\"${a.id.text()}\"}]}"
+    assert read_alike(std.json.Value.parse(told)?) == [a]
+}
+
+test "the time zone by its hours" {
+    // 23 o'clock in Brazil is 2 o'clock in UTC, on the next day.
+    assert zone_of(21) == "Etc/GMT+3" && zone_of(-3) == "Etc/GMT+3"
+    assert zone_of(0) == "UTC" && zone_of(2) == "Etc/GMT-2" && zone_of(-15) == "Etc/GMT-9"
+}

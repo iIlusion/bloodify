@@ -64,7 +64,7 @@ let found = s.find("never gon", 0, 20)?         // songs, albums, artists, playl
 
 - **Read:** `playlists` (folders, covers, counts), `playlist`, `whole_playlist`, `saved(kind)`, `is_saved`, `album`, `artist`,
   `related`, `show`, `tracks`, `albums`, `cards` (a few words about anything), `people`, `find`, `made_for_you`,
-  `new_releases`, `radio`, `recently_played`, `lyrics`.
+  `new_releases`, `radio`, `autoplay`, `alike`, `recently_played`, `lyrics`.
 - **Write:** `new_playlist`, `add`, `remove`, `move_rows`, `rename`, `describe`, `set_public`, `save`/`follow`, `unsave`/`unfollow`.
   Each answers an `Undo`.
 - **The library's order, folders and pins:** `library()` has the playlists and folders in order with the days they came.

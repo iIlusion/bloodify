@@ -36,6 +36,10 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         s.solo_on_(m, mut cmds)
         return
     }
+    if m is .JamOpen | .JamStart | .JamText(_) | .JamJoin | .JamLeave | .JamCopy | .JamFold {
+        s.jam_on(m, mut cmds)
+        return
+    }
     match move m {
         .Nothing | .Tick => {}
         .Go(p) => if p is .Search { s.ask(mut cmds) } else { s.go(p) }
@@ -84,7 +88,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Open(on) => s.open(on, mut cmds)
         .PlayList { uri, mixed } => s.play_list(uri, .None, mixed, mut cmds)
         .Toggle => s.toggle(mut cmds)
-        .Next => s.skip(true, mut cmds)
+        .Next => if s.jamming() { s.solo_asks.push(.Next) } else { s.skip(true, mut cmds) }
         .Previous => {
             if s.play.at_ms > 3000 { s.seek(0) } else { s.back(mut cmds) }
         }
@@ -198,7 +202,11 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.tell_volume()
         }
         .Shuffle => {
-            s.queue.set_shuffle(!s.queue.shuffle)
+            // Shuffle, then smart shuffle where the list has it, then neither.
+            if s.queue.shuffle && !s.queue.smart && s.can_mix() { s.queue.smart = true } else {
+                s.queue.smart = false
+                s.queue.set_shuffle(!s.queue.shuffle)
+            }
             s.prepare()
         }
         .Repeat => {
@@ -280,6 +288,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(ui.key("window").child("palette").child("panel").child("in").child("ask").child("q"))
         }
         .Popular => s.popular_all = !s.popular_all
+        .HomePart(p) => s.asks.push(.Home(p))
         .CreditsRoll(dy) => s.credits.off = std.f32.clamp(s.credits.off + dy, 0.0, std.f32.max(credits_h(s.credits.lines) - s.credits_room(), 0.0))
         .AllKeys => {
             let open = s.dialog is .Some(.Keys)
@@ -303,6 +312,8 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.palette = .None
             cmds.send(what)
         }
+        // Somebody's link, put where one puts everything.
+        .Query(t) if is_link(t) => s.open_link(t, mut cmds)
         .Query(t) => {
             // The results take the page's place as soon as something is written, and give it back.
             if t.is_empty() {
@@ -385,6 +396,17 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.queue.start("", "", [n], .Some(0))
             if s.queue.now is .Some(e) { s.start(e, mut cmds) }
         }
+        .OfferAdd(n) => if s.place is .List(u) {
+            let list = u.clone()
+            s.offers.songs.retain { x => x != n }
+            s.add_to(list, [n], mut cmds)
+            s.more_offers()
+        }
+        .OffersNew => {
+            let shown = std.num.min(OFFERS, s.offers.songs.len())
+            s.offers.songs = s.offers.songs.slice(shown, s.offers.songs.len())
+            s.more_offers()
+        }
         .SearchFor(t) => {
             s.query = t
             s.go(.Search)
@@ -395,9 +417,12 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.scroll_to(s.off())
         }
         .OwnVisuals => s.wishes.push(.Reveal(""))
+        .OpenLink(t) => s.open_link(t, mut cmds)
+        .TakeLinks => s.wishes.push(.Links)
         .ClearSongs => s.asks.push(.Kept { clear: true })
         .Waited => s.waited()
         .SoloOpen | .SoloClose | .SoloGo | .SoloText(_) | .SoloDeaf | .SoloUse(_) | .SoloRekey | .SoloRemove | .SoloWaited => {}
+        .JamOpen | .JamStart | .JamText(_) | .JamJoin | .JamLeave | .JamCopy | .JamFold => {}
         .HaltAgain => {
             s.halt = .None
             if s.play.trouble.is_empty() { return }
@@ -497,12 +522,17 @@ priv fn State.show(mut s: State, move p: Place) {
     s.order = []
     s.no_list = ""
     if p is .Settings { s.asks.push(.Kept { clear: false }) }
+    // Spotify changes it through the day, and what was played last is on it.
+    if p is .Home && (s.who is .In { .. }) && s.today_ms - s.home_asked_ms > 300_000 {
+        s.home_asked_ms = s.today_ms
+        s.asks.push(.Home(s.home_part.clone()))
+    }
     // The folders are looked through again each time their page is opened.
     if p is .List(u) { if u.is_empty() { return } else if u.starts_with(LIKED_BY) {} else if u == LOCAL { s.asks.push(.Folders(s.folders.clone())) } else { s.asks.push(.List(u.clone())) } }
     if p is .Shelf { of, name } {
         // An artist's page has only the first of them.
         let some = if s.lib.list(of) is .Some(l) { l.shelves.any({ x => x.name == name && x.cards.len() >= ON_PAGE }) } else { false }
-        if s.lib.list(of) is .None { s.asks.push(.List(of.clone())) } else if some && of.starts_with("spotify:artist:") { s.asks.push(.Shelf { of: of.clone(), name: name.clone() }) }
+        if of.starts_with(SECTION) { s.asks.push(.Shelf { of: of.clone(), name: name.clone() }) } else if s.lib.list(of) is .None { s.asks.push(.List(of.clone())) } else if some && of.starts_with("spotify:artist:") { s.asks.push(.Shelf { of: of.clone(), name: name.clone() }) }
     }
     s.early = if p is .List(u) && s.lib.list(u) is .None { s.known_of(u) } else { .None }
     if p is .List(u) {
@@ -513,7 +543,24 @@ priv fn State.show(mut s: State, move p: Place) {
     s.place = p
     s.popular_all = false
     s.liked_fresh()
+    s.want_offers()
     s.sift()
+}
+
+/// Asks what Spotify recommends for the playlist on the page, if it is one that the person can add to and all of it is here.
+fn State.want_offers(mut s: State) {
+    let .List(u) = s.place else { return }
+    if s.offers.list == u || !u.starts_with("spotify:playlist:") || s.offline { return }
+    let ready = if s.open_list() is .Some(l) { l.can_edit && l.rows.len() >= l.total } else { false }
+    if !ready { return }
+    s.offers = Offers { list: u.clone() }
+    s.more_offers()
+}
+priv fn State.more_offers(mut s: State) {
+    // Ten ahead, so that the page doesn't become shorter while others come.
+    if s.offers.songs.len() >= 2 * OFFERS || s.offers.busy || s.offline { return }
+    s.offers.busy = true
+    s.asks.push(.Alike { list: s.offers.list.clone(), songs: [], skip: s.offers.seen.clone(), most: 3 * OFFERS, mix: false })
 }
 
 /// Makes the list of the liked songs by the artist whose page is open, or whose liked songs are. All of it is here already:
@@ -632,6 +679,7 @@ priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
     s.ticket += 1
     s.playing = s.ticket
     s.ready = .None
+    s.going_on = ""
     s.took_ms = 0
     s.play = Play { song: .Some(e.song), on: true, loading: true }
     s.halt = .None
@@ -644,8 +692,11 @@ priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
 fn State.skip(mut s: State, asked: bool, mut cmds: ui.Cmds<Msg>) {
     for _ in 0..s.queue.len() + s.queue.context.len() + 1 {
         let .Some(e) = s.queue.next(asked) else {
-            s.play.on = false
-            s.play.loading = false
+            s.go_on()
+            let wait = !s.going_on.is_empty()
+            s.play.on = wait
+            s.play.loading = wait
+            s.play.waited = 0
             s.play.at_ms = 0
             // The player knows no song any more: Play begins this one anew.
             s.playing = 0
@@ -657,6 +708,78 @@ fn State.skip(mut s: State, asked: bool, mut cmds: ui.Cmds<Msg>) {
             s.start(e, mut cmds)
             return
         }
+    }
+}
+
+/// Nothing follows the song that plays: Spotify is asked what it would go on with.
+priv fn State.go_on(mut s: State) {
+    let of = if s.song_now() is .Some(x) && x.uri.starts_with("spotify:track:") { x.uri.clone() } else { "" }
+    // The rest of the list may still be on its way.
+    let whole = if s.lib.list(s.queue.from) is .Some(l) { l.rows.len() >= l.total } else { true }
+    if of.is_empty() || !whole || s.offline || s.jam_led() || !(s.queue.repeat is .Off) {
+        s.going_on = ""
+        return
+    }
+    if s.going_on == of { return }
+    s.going_on = of.clone()
+    let past = s.queue.past
+    let heard = [s.lib.songs.get(past[i].song).uri.clone() for i in (if past.len() > 4 { past.len() - 4 } else { 0 })..past.len()]
+    heard.retain { u => u.starts_with("spotify:track:") }
+    heard.push(of.clone())
+    s.asks.push(.GoOn { of, list: if s.queue.from.starts_with("spotify:") { s.queue.from.clone() } else { "" }, heard })
+}
+
+/// What Spotify goes on with is here.
+fn State.went_on(mut s: State, of: str, songs: Vec<Song>, why: str, mut cmds: ui.Cmds<Msg>) {
+    if of.is_empty() || s.going_on != of { return }
+    s.going_on = ""
+    let all = [s.lib.songs.put(x.clone()) for x in songs]
+    let new = [n for n in all if !s.queue.context.contains(n)]
+    s.queue.lengthen(if new.is_empty() { all } else { new })
+    if s.playing != 0 {
+        if !all.is_empty() { s.prepare() }
+        return
+    }
+    // The last song is over already. Who has pressed Pause meanwhile hears nothing.
+    let wait = s.play.on
+    s.play.loading = false
+    if wait && all.is_empty() { s.stand_still(.No, if why.is_empty() { "Spotify has nothing that goes on from here" } else { why }) } else if wait { s.skip(false, mut cmds) }
+}
+
+/// Whether the list that plays has smart shuffle: a playlist, or Liked Songs.
+fn State.can_mix(s: State) -> bool { !s.offline && !s.jam_led() && (s.queue.from.starts_with("spotify:playlist:") || s.queue.from == LIKED) }
+
+/// Asks for songs to mix in when smart shuffle has none left.
+priv fn State.mix_in(mut s: State) {
+    if s.mixing || !s.queue.wants_extras() || !s.can_mix() { return }
+    s.mixing = true
+    let q = s.queue
+    // Liked Songs are no playlist at Spotify: some of what comes next speaks for them.
+    let next = if q.from == LIKED { q.rest.slice(0, std.num.min(50, q.rest.len())) } else { [] }
+    let songs = [s.lib.songs.get(e.song).uri.clone() for e in next]
+    let skip = [s.lib.songs.get(e.song).uri.clone() for e in q.past if e.extra]
+    songs.retain { u => u.starts_with("spotify:track:") }
+    s.asks.push(.Alike { list: q.from.clone(), songs, skip, most: std.num.min(q.rest.len() / OWN_BETWEEN + 5, 100), mix: true })
+}
+
+/// Songs that fit into a list are here.
+fn State.alike_here(mut s: State, list: str, songs: Vec<Song>, mix: bool) {
+    let all = [s.lib.songs.put(x.clone()) for x in songs if x.blocked.is_empty()]
+    if mix {
+        s.mixing = false
+        // In a panel the engine mixes, and tells the queue.
+        if s.queue.from != list { s.mix_in() } else if s.queue.wants_extras() && !s.in_panel { s.queue.blend(all) }
+        return
+    }
+    if s.offers.list != list { return }
+    s.offers.busy = false
+    let have: Set<u32> = Set.new()
+    if s.lib.list(list) is .Some(l) { for r in l.rows { have.insert(r.song) } }
+    for n in all {
+        let uri = s.lib.songs.get(n).uri.clone()
+        if have.contains(n) || s.offers.seen.contains(uri) { continue }
+        s.offers.seen.push(uri)
+        s.offers.songs.push(n)
     }
 }
 
@@ -678,6 +801,7 @@ priv fn State.back(mut s: State, mut cmds: ui.Cmds<Msg>) {
 pub fn State.prepare(mut s: State) {
     if s.play.song is .None { return }
     s.queue.look_ahead()
+    s.mix_in()
     // What can't be played is passed over here already.
     while s.queue.peek(false) is .Some(e) {
         if (s.queue.repeat is .One) || s.lib.songs.get(e.song).blocked.is_empty() { break }
@@ -686,6 +810,7 @@ pub fn State.prepare(mut s: State) {
     let .Some(e) = s.queue.peek(false) else {
         if s.ready is .Some(_) { s.orders.push(.NoNext) }
         s.ready = .None
+        s.go_on()
         return
     }
     let same = if s.ready is .Some((_, key)) { key == e.key } else { false }
@@ -718,8 +843,11 @@ priv fn State.toggle(mut s: State, mut cmds: ui.Cmds<Msg>) {
 
 fn State.start_at(mut s: State, e: Entry, at: u64, mut cmds: ui.Cmds<Msg>) {
     s.start(e, mut cmds)
-    s.play.at_ms = at
-    for i in 0..s.orders.len() { if s.orders[i] is .Play { ticket, uri, .. } { s.orders[i] = .Play { ticket, uri: uri.clone(), from_ms: at, paused: false } } }
+    // At its very end there is nothing left to hear.
+    let ms = s.lib.songs.get(e.song).ms
+    let from = if ms > 0 && at + 2000 > ms { 0 } else { at }
+    s.play.at_ms = from
+    for i in 0..s.orders.len() { if s.orders[i] is .Play { ticket, uri, .. } { s.orders[i] = .Play { ticket, uri: uri.clone(), from_ms: from, paused: false } } }
 }
 
 /// The song from the last time and its place, while nobody has played anything yet.
@@ -842,6 +970,7 @@ priv fn State.things(s: State, on: Spot) -> Drag {
             for e in s.queue.rest { if e.key == key { d.songs.push(e.song) } }
             d.keys.push(key)
         }
+        .Offer(i) => if i < s.offers.songs.len() { d.songs.push(s.offers.songs[i]) }
         .Side(i) => if i < s.lib.side.len() { d.list = s.lib.side[i].uri.clone() }
         .Card(uri) => d.list = uri.clone()
         .Now => if s.play.song is .Some(n) { d.songs.push(n) }
@@ -919,7 +1048,7 @@ priv fn State.let_go(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
                 let _ = s.sel.insert(mark)
             }
         }
-        .Line(_) => if d.clicks >= 2 { s.open(d.on, mut cmds) }
+        .Line(_) | .Offer(_) => if d.clicks >= 2 { s.open(d.on, mut cmds) }
         _ => if d.clicks == 1 { s.open(d.on, mut cmds) }
     }
 }
@@ -966,6 +1095,11 @@ priv fn State.open(mut s: State, on: Spot, mut cmds: ui.Cmds<Msg>) {
                 let uri = l.uri.clone()
                 s.play_list(uri, .Some(k), false, mut cmds)
             }
+        }
+        .Offer(i) => if i < s.offers.songs.len() {
+            let all = s.offers.songs.slice(0, std.num.min(OFFERS, s.offers.songs.len()))
+            s.queue.start("offers", "", all, .Some(i))
+            if s.queue.now is .Some(e) { s.start(e, mut cmds) }
         }
         .Side(i) => if i < s.lib.side.len() {
             let uri = s.lib.side[i].uri.clone()
@@ -1088,6 +1222,11 @@ priv fn State.act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) {
     match a {
         .Play => s.play_list(m.uri, .None, false, mut cmds)
         .PlayMixed => s.play_list(m.uri, .None, true, mut cmds)
+        .PlayNext | .InLine if s.jamming() => {
+            let uris = [s.lib.songs.get(n).uri.clone() for n in m.songs if !s.lib.songs.get(n).is_local()]
+            s.say(if uris.is_empty() { on_pc("The others can't hear the files of this Mac") } else { "Added to the Jam" }, .Plain, mut cmds)
+            for uri in uris { s.solo_asks.push(.Queue(uri.clone())) }
+        }
         .PlayNext => {
             s.queue.play_next(m.songs)
             s.prepare()
@@ -1227,6 +1366,29 @@ priv fn State.adder_tick(mut s: State, uri: str, mut cmds: ui.Cmds<Msg>) {
     }
     a.has.insert(uri.clone(), if all { [] } else { [i for i in 0..a.songs.len()] })
     s.adder = .Some(a)
+}
+
+/// What an address or a link of Spotify's points at. Its web pages write `spotify://track/..` too.
+priv fn uri_in(text: str) -> Option<librespot.Uri> { (try librespot.Uri.parse(text.replace("spotify://", "https://open.spotify.com/"))).ok() }
+
+fn is_link(text: str) -> bool { librespot.is_jam_link(text) || uri_in(text) is .Some(_) }
+
+/// Opens the page it points at; a Jam is only asked about, as others see who joins.
+fn State.open_link(mut s: State, text: str, mut cmds: ui.Cmds<Msg>) {
+    if s.who is .Out | .Waiting {
+        s.link = text.clone()
+        return
+    }
+    if librespot.is_jam_link(text) {
+        s.stage = false
+        s.jam_on(.JamOpen, mut cmds)
+        s.jam_on(.JamText(text.trim()), mut cmds)
+        return
+    }
+    match uri_in(text) {
+        .Some(u) => if u.kind is .Track | .Episode { s.asks.push(.PageOf(u.text())) } else { s.go(.List(u.text())) }
+        .None => s.say("Bloodify can't open this link", .Plain, mut cmds)
+    }
 }
 
 /// `https://open.spotify.com/track/..`
@@ -1371,7 +1533,7 @@ priv fn State.dialog_ok(mut s: State, mut cmds: ui.Cmds<Msg>) {
             if s.place.key() == list { s.go(.Home) }
             s.change(.Leave { list }, "Deleted $name", mut cmds)
         }
-        .Keys | .Credits | .Life => {}
+        .Keys | .Credits | .Jam | .Life => {}
     }
 }
 

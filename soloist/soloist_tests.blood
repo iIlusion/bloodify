@@ -39,3 +39,12 @@ test "the log knows no names" {
     assert known("play, context uri: , url: ") == .Some("play of no list")
     assert known("E [f:186] parseLoadedContext failed: 404 context://spotify:user:someone:collection") == .Some("a list could not be loaded: 404")
 }
+
+test "what comes next, with its picture" {
+    let n = Now {}
+    let song = "{\"uid\":\"q0\",\"source\":\"queue\",\"item\":{\"uri\":\"spotify:track:a\",\"decorations\":{\"identity\":{\"name\":\"A\"},\"visual_identity\":{\"cover\":[{\"url\":\"s\",\"size\":\"small\"},{\"url\":\"l\",\"size\":\"large\"},{\"url\":\"x\",\"size\":\"xlarge\"}]},\"parent\":{\"entity\":{\"decorations\":{\"identity\":{\"name\":\"Album\"}}}}}}}"
+    let heard = understand(std.bytes.of_str("{\"type\":\"queue_changed\",\"upcoming\":[$song,{\"source\":\"autoplay\",\"item\":{\"uri\":\"spotify:track:b\"}}]}"), mut n)
+    let .Queue(q) = heard else { fail std.NotFound {} }
+    assert q.len() == 2 && q[0].uid == "q0" && q[0].cover == "l" && q[0].album == "Album" && q[0].queued
+    assert !q[1].queued && q[1].cover.is_empty() && q[1].uri == "spotify:track:b"
+}
