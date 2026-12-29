@@ -178,7 +178,10 @@ fn draw_line(mut v: ui.View<Msg>, look: Look, s: State, e: Entry, y: f32, goal: 
             cover(mut v, look, "c", song.cover, song.album, 40.0, 4.0)
             v.col("w", ui.Box { gap: 0.0 }) { v =>
                 line(mut v, "t", song.name, .Fill, type_of(14.5, REGULAR, TEXT))
-                line(mut v, "b", song.by, .Fill, type_of(14.0, REGULAR, DIM))
+                v.row("u", ui.Box { gap: 6.0, align: .Center }) { v =>
+                    if e.extra { star(mut v, "star", 11.0, BRIGHT) }
+                    line(mut v, "b", song.by, .Fill, type_of(14.0, REGULAR, DIM))
+                }
             }
             if hot { symbol(mut v, s.way(), "g", "line.3.horizontal", 24.0, 12.0, 2, ink(FAINT)) } else { v.text_box("l", clock(song.ms), px(40.0), px(19.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(13.0, DIGITS, .Right) })) }
         }
@@ -206,7 +209,7 @@ fn jam_parts(mut v: ui.View<Msg>, look: Look, s: State, x: JamSong, size: f32) {
 fn State.next_from(s: State) -> str {
     // Past the list's own rows stand the songs that go on after it.
     let own = if s.lib.list(s.queue.from) is .Some(l) { l.total } else { s.queue.context.len() }
-    if s.queue.rest.len() > 0 && s.queue.rest[0].place >= own { return "Next, songs like these" }
+    if s.queue.rest.len() > 0 && !s.queue.rest.any({ e => e.extra || e.place < own }) { return "Next, songs like these" }
     if s.queue.list_name().is_empty() { "Next" } else { "Next from ${s.queue.list_name()}" }
 }
 

@@ -82,12 +82,14 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.lib.fresh(list)
             if s.no_list == uri { s.no_list = "" }
             if uri == LIKED || uri == s.place.key() { s.liked_fresh() }
+            s.want_offers()
             s.list_here(uri, mut cmds)
         }
         .More { uri, rows, songs: xs } => {
             let new = s.settle_rows(rows, xs)
             s.lib.more(uri, new)
             if uri == LIKED { s.liked_fresh() }
+            s.want_offers()
             // What plays from this list goes on into its new rows.
             if s.queue.from == uri { s.queue.lengthen([r.song for r in new]) }
             s.list_here(uri, mut cmds)
@@ -135,6 +137,7 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             let sel: Set<str> = Set.new()
             for m in s.sel.items_view() { sel.insert(names.get_cloned(m) ?? m.clone()) }
             s.sel = sel
+            s.want_offers()
         }
         .Failed { ticket, why } => {
             s.lib.failed(ticket)
@@ -165,6 +168,7 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.right_scroll = std.f32.min(s.right_scroll, s.line_most())
         }
         .JamAsked(asked) => s.jam.asked = asked
+        .Alike { list, songs, mix } => s.alike_here(list, songs, mix)
         .WentOn { of, songs, why } => s.went_on(of, songs, why, mut cmds)
         .Pretend => {
             let p = pretend_state()

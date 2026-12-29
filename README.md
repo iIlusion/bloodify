@@ -48,6 +48,7 @@ To check the download: `shasum -a 256 -c Bloodify-0.2.2-arm64.dmg.sha256`
 - Search from every page
 - Make, rename, reorder and delete playlists; add and remove songs; drag and drop; undo with ⌘Z
 - Sort a list by its column titles, and find in it
+- Songs recommended under your playlists, and smart shuffle, which mixes such songs in: press Shuffle twice
 - A queue you can reorder, shuffle, repeat, song radio; when a list is over, songs like it go on, as Spotify chooses them
 - Lyrics that follow the song, when Spotify has them; scroll through them, click a line to go there
 - A ten-band equalizer with presets
@@ -76,7 +77,7 @@ The library in these pictures is made up.
 | ⌘ F | find in this list |
 | V | the visualizer, and back |
 | L Q E P | lyrics, queue, equalizer, now playing |
-| S R M | shuffle, repeat, mute |
+| S R M | shuffle (again: smart shuffle), repeat, mute |
 | A | add the song to a playlist |
 | ⌘ N | new playlist |
 | ⌘ [ ⌘ ] | back, forward; the side buttons of a mouse too |

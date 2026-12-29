@@ -25,6 +25,8 @@ pub enum Spot {
     Side(u64)
     /// An entry in line, by its key.
     Line(u64)
+    /// One of the songs recommended under the page's playlist.
+    Offer(u64)
     Card(str)
     Now
 }
@@ -172,6 +174,9 @@ pub enum Msg {
     NewListOf(Vec<u32>)
     AddSongs { list: str, songs: Vec<u32> }
     PlaySong(u32)
+    /// A recommended song goes into the playlist; others are recommended.
+    OfferAdd(u32)
+    OffersNew
     SearchFor(str)
     /// Shows all songs that were found, or the first ones again.
     FoundWhole
@@ -403,6 +408,16 @@ pub struct Slider { pub name: str, pub label: str, pub min: f32, pub max: f32, p
 /// The control that every visual with colours has: they come from the cover.
 pub const FROM_COVER: str = "~cover"
 
+/// Songs that Spotify recommends for a playlist of the person's; the first `OFFERS` of them show.
+pub struct Offers {
+    pub list: str = ""
+    pub songs: Vec<u32> = []
+    /// All that came for this list, so that none comes twice.
+    pub seen: Vec<str> = []
+    pub busy: bool = false
+}
+pub const OFFERS: u64 = 10
+
 pub struct State {
     pub lib: Library = Library {}
     pub queue: Queue = Queue {}
@@ -524,6 +539,9 @@ pub struct State {
     pub when_here: Option<(str, bool)> = .None
     /// The last song of a list, while what goes on after it is asked for.
     pub going_on: str = ""
+    /// What smart shuffle mixes in is asked for.
+    pub mixing: bool = false
+    pub offers: Offers = Offers {}
     pub w: f32 = 1280.0
     pub h: f32 = 820.0
     pub focused: bool = true
@@ -589,6 +607,9 @@ pub enum Ask {
     TryKeys
     /// What Spotify would play after a list, `of` its last song: the list ("" for none), and what was heard before, the latest last.
     GoOn { of: str, list: str, heard: Vec<str> }
+    /// Songs that would fit into a list, or where Spotify doesn't know it to these `songs`, but none of `skip`: for smart
+    /// shuffle to `mix` in, or to recommend.
+    Alike { list: str, songs: Vec<str>, skip: Vec<str>, most: u64, mix: bool }
     /// How much the kept songs take, after clearing them or not.
     Kept { clear: bool }
     /// In which of the person's playlists these songs are.
@@ -641,6 +662,7 @@ pub enum News {
     /// The made-up library, whole.
     Pretend
     WentOn { of: str, songs: Vec<Song>, why: str }
+    Alike { list: str, songs: Vec<Song>, mix: bool }
 }
 
 /// What the player tells.

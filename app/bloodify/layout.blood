@@ -21,6 +21,9 @@ pub const SEE_H: f32 = 64.0
 /// The line "Popular" over an artist's songs.
 pub const POPULAR_H: f32 = 74.0
 pub const LINE_ROW: f32 = 60.0
+/// Above and below the songs that are recommended under a playlist.
+pub const OFFERS_TOP: f32 = 104.0
+pub const OFFERS_FOOT: f32 = 60.0
 /// Above the first song in the queue's panel.
 pub const LINE_TOP: f32 = 188.0
 
@@ -157,6 +160,9 @@ pub fn State.hero_h(s: State) -> f32 { if s.on_artist() { ARTIST_HERO } else { H
 pub fn State.sees_more(s: State) -> bool { s.on_artist() && s.filter.is_empty() && (if s.open_list() is .Some(l) { l.rows.len() > 5 } else { false }) }
 pub fn State.sees_liked(s: State) -> bool { s.on_artist() && s.liked_here > 0 }
 
+/// How many songs are recommended under the page's list. Not while it is searched.
+pub fn State.offers_here(s: State) -> u64 { if s.filter.is_empty() && s.place is .List(u) && s.offers.list == u { std.num.min(s.offers.songs.len(), OFFERS) } else { 0 } }
+
 /// The credits' lines, one under the other, and the room they have.
 pub fn credit_h(l: CreditLine) -> f32 { if l.head { 52.0 } else if l.roles.is_empty() { 32.0 } else { 50.0 } }
 pub fn credits_h(ls: Vec<CreditLine>) -> f32 {
@@ -223,6 +229,7 @@ pub fn State.page(s: State) -> Page {
             if s.sees_more() { shelves.push(SEE_H) }
             if s.sees_liked() { shelves.push(LIKED_H) }
             if s.open_list() is .Some(l) { for x in l.shelves { shelves.push(shelf_height(w, x.cards.len(), false)) } }
+            if s.offers_here() > 0 { shelves.push(OFFERS_TOP + s.offers_here().to_f32() * ROW + OFFERS_FOOT) }
             Page { hero: s.hero_h(), head: if s.open_list() is .None { 0.0 } else if s.on_artist() { POPULAR_H } else { HEAD }, rows: s.row_count(), shelves }
         }
     }
@@ -293,7 +300,9 @@ pub fn State.spot_at(s: State, x: f32, y: f32) -> Spot {
     }
     if y < s.over_h() { return .Nothing }
     let z = y + s.off() - s.page().top_of_row(0)
-    if z >= 0.0 && z / ROW < s.row_count().to_f32() { .Row((z / ROW).to_u64()) } else { .Nothing }
+    if z >= 0.0 && z / ROW < s.row_count().to_f32() { return .Row((z / ROW).to_u64()) }
+    let t = z - s.row_count().to_f32() * ROW - OFFERS_TOP
+    if t >= 0.0 && t / ROW < s.offers_here().to_f32() { .Offer((t / ROW).to_u64()) } else { .Nothing }
 }
 
 /// Where things dragged to `x`, `y` would land.

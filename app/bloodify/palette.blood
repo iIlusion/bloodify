@@ -42,7 +42,7 @@ fn commands(s: State) -> Vec<Hit> {
         Hit { label: "Visualizer", symbol: "sparkles.tv", keys: "V", msg: .Stage(true) },
         Hit { label: "Next song", symbol: "forward.fill", keys: "⌘→", msg: .Next },
         Hit { label: "Previous song", symbol: "backward.fill", keys: "⌘←", msg: .Previous },
-        Hit { label: if s.queue.shuffle { "Shuffle off" } else { "Shuffle on" }, symbol: "shuffle", keys: "S", msg: .Shuffle },
+        Hit { label: if !s.queue.shuffle { "Shuffle on" } else if !s.queue.smart && s.can_mix() { "Smart shuffle on" } else { "Shuffle off" }, symbol: "shuffle", keys: "S", msg: .Shuffle },
         Hit { label: "Repeat", note: match s.queue.repeat { .Off => "off now", .All => "the list now", .One => "this song now" }, symbol: "repeat", keys: "R", msg: .Repeat },
         Hit { label: "Like this song", symbol: "heart", msg: .LikeNow },
         Hit { label: "Now playing", symbol: "play.square", keys: "P", msg: .Show(.Now) },

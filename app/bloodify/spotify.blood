@@ -595,6 +595,16 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
             for x in songs { d.songs.insert(x.uri.clone(), x.clone()) }
             let _ = news.try_send(.WentOn { of: of.clone(), songs, why })
         }
+        .Alike { list, songs: like, skip, most, mix } => {
+            let songs: Vec<Song> = []
+            try {
+                let of: Option<librespot.Uri> = if list.starts_with("spotify:") { .Some(librespot.Uri.parse(list)?) } else { .None }
+                let uris = s.alike(of, [librespot.Uri.parse(u)? for u in like], [librespot.Uri.parse(u)? for u in skip], most)?
+                songs = [song_of(t) for t in s.tracks(uris)? if t is .Some(t)]
+            } catch { e => passed_over(e) }
+            for x in songs { d.songs.insert(x.uri.clone(), x.clone()) }
+            let _ = news.try_send(.Alike { list: list.clone(), songs, mix })
+        }
         .Where { ticket, songs } => d.where = .Some(Search { ticket, songs: songs.clone(), left: [p.uri.text() for p in d.own] })
         .SignIn | .SignOut | .Folders(_) | .Radio(_) => {}
     }

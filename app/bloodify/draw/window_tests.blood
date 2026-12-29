@@ -648,6 +648,53 @@ test "after a list's last song goes what Spotify chooses, also when that comes l
     }
 }
 
+test "the shuffle button goes on to smart shuffle where a playlist plays, and mixes in what comes" {
+    let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
+    s.queue.mine = []
+    s.queue.shuffle = false
+    on(mut s, .PlayList { uri: "spotify:playlist:p0", mixed: false }, mut cmds)
+    on(mut s, .Shuffle, mut cmds)
+    assert s.queue.shuffle && !s.queue.smart && !s.asks.any({ a => a is .Alike { .. } })
+    on(mut s, .Shuffle, mut cmds)
+    assert s.queue.shuffle && s.queue.smart && s.mixing
+    assert s.asks.any({ a => if a is .Alike { list, mix, most, .. } { list == "spotify:playlist:p0" && mix && most > 0 } else { false } })
+    let next = s.ready
+    s.news(.Alike { list: "spotify:playlist:p0", songs: [pretend_song(9000), pretend_song(9002)], mix: true }, mut cmds)
+    assert !s.mixing && s.ready == next && [i for i in 0..s.queue.rest.len() if s.queue.rest[i].extra] == [3, 7]
+    assert s.next_from().starts_with("Next from")
+    on(mut s, .Shuffle, mut cmds)
+    assert !s.queue.shuffle && !s.queue.smart && !s.queue.rest.any({ e => e.extra })
+    // An answer that comes too late mixes nothing in.
+    s.news(.Alike { list: "spotify:playlist:p0", songs: [pretend_song(9000)], mix: true }, mut cmds)
+    assert !s.queue.rest.any({ e => e.extra })
+}
+
+test "songs are recommended under a playlist of one's own, go into it, and others follow" {
+    let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
+    let list = "spotify:playlist:p0"
+    s.asks = []
+    on(mut s, .Go(.List(list.clone())), mut cmds)
+    assert s.asks.any({ a => if a is .Alike { list: of, mix, .. } { of == list && !mix } else { false } })
+    let have = s.row_count()
+    let songs = [pretend_song(9000 + i) for i in 0u64..12]
+    s.news(.Alike { list: list.clone(), songs, mix: false }, mut cmds)
+    assert s.offers_here() == OFFERS && s.offers.songs.len() == 12
+    // What is under the pointer is the song that shows there.
+    let y = s.page().top_of_row(s.row_count()) + OFFERS_TOP + ROW * 1.5
+    s.scroll.insert(list.clone(), y - 400.0)
+    assert s.spot_at(s.side_w() + 100.0, 400.0) == .Offer(1)
+    let (first, second) = (s.offers.songs[0], s.offers.songs[1])
+    s.asks = []
+    on(mut s, .OfferAdd(first), mut cmds)
+    assert s.row_count() == have + 1 && (if s.row(have) is .Some(r) { r.song == first } else { false }) && s.offers.songs[0] == second
+    // Those that came are not to come again.
+    assert s.asks.any({ a => if a is .Alike { skip, .. } { skip.len() == 12 } else { false } })
+    on(mut s, .Open(.Offer(0)), mut cmds)
+    assert s.play.song == .Some(second) && s.queue.rest.len() == 9
+    on(mut s, .OffersNew, mut cmds)
+    assert s.offers.songs.len() == 1
+}
+
 test "a song that was started by itself goes on too" {
     let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
     s.queue.mine = []

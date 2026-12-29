@@ -347,6 +347,30 @@ priv fn autoplay_message(context: Uri, heard: Vec<Uri>) -> Vec<u8> {
     w.finish()
 }
 
+/// Songs that would fit into the playlist `list`: what Spotify recommends under it, and what its smart shuffle mixes in.
+/// Without a list it goes by `songs`. Those in `skip` are known already.
+pub fn Session.alike(mut s: Session, list: Option<Uri>, songs: Vec<Uri>, skip: Vec<Uri>, most: u64) -> Vec<Uri> needs { World } fails { Error } {
+    let doing = "reading what fits into a list"
+    let v = std.json.Value.parse_bytes(ask(mut s, Ask { method: "POST", path: "/playlistextender/extendp/", accept: "application/json", kind: "application/json", body: std.bytes.of_str(alike_message(list, songs, skip, most)), extras: false, doing: doing.clone() })?) ?? .Null
+    if !v.is_object() { fail .Garbled { doing, why: "it is not the JSON we expected" } }
+    read_alike(v)
+}
+
+priv fn alike_message(list: Option<Uri>, songs: Vec<Uri>, skip: Vec<Uri>, most: u64) -> str {
+    "{\"playlistURI\":\"${if list is .Some(u) { u.text() } else { "" }}\",\"trackIDs\":[${ids_quoted(songs)}],\"trackSkipIDs\":[${ids_quoted(skip)}],\"numResults\":$most}"
+}
+
+priv fn ids_quoted(us: Vec<Uri>) -> str { std.text.join(["\"${u.id.text()}\"" for u in us if u.kind is .Track], ",") }
+
+priv fn read_alike(v: std.json.Value) -> Vec<Uri> {
+    let out: Vec<Uri> = []
+    for i in 0..count_at(v, "recommendedTracks") {
+        let u = (try Uri.parse("spotify:track:${text_at(v, "recommendedTracks/$i/id")}")).ok() ?? continue
+        if !out.contains(u) { out.push(u) }
+    }
+    out
+}
+
 /// The newest albums and singles of the artists the person follows.
 pub fn Session.new_releases(mut s: Session) -> Vec<Card> needs { World } fails { Error } {
     let doing = "reading new releases"

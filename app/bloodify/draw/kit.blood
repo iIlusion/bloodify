@@ -217,7 +217,7 @@ fn tip_of(e: ui.InputEvent, label: str, hot: bool) -> ui.Reply<Msg> {
 /// The key that does the same, for the tooltips.
 fn key_of(label: str) -> str {
     match label {
-        "Play" | "Pause" => "Space", "Next" => "⌘→", "Previous" => "⌘←", "Shuffle" | "Shuffle is on" => "S", "Repeat" => "R", "Mute" => "M", "Add to playlist" => "A", "Lyrics" => "L", "Queue" => "Q", "Equalizer" => "E", "Now playing" => "P",
+        "Play" | "Pause" => "Space", "Next" => "⌘→", "Previous" => "⌘←", "Shuffle" | "Shuffle is on" | "Smart shuffle is on" => "S", "Repeat" => "R", "Mute" => "M", "Add to playlist" => "A", "Lyrics" => "L", "Queue" => "Q", "Equalizer" => "E", "Now playing" => "P",
         "Visualizer" | "Back to the library" => "V", "Commands" => "⌘K", "New playlist" => "⌘N", "Find in this list" => "⌘F", "Back" => "⌘[", "Forward" => "⌘]", "Full screen" => "⌃⌘F", "Sliders" => "O", "The next visual" => "N",
         "Delete" => "⌫", "Settings" => "⌘,", _ => "",
     }
@@ -237,6 +237,31 @@ fn switch(mut v: ui.View<Msg>, way: Way, key: str, name: str, label: str, lit: L
                 v.decorative()
                 v.rect("d", ui.Box { w: px(4.0), h: px(4.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)) }) })
             }
+        }
+    }
+}
+
+/// The switch for shuffle; with smart shuffle a star stands at it.
+fn mix_switch(mut v: ui.View<Msg>, s: State, box: f32, size: f32) {
+    let q = s.queue
+    let smart = q.shuffle && q.smart
+    v.stack("mixing", ui.Box { w: px(box), h: px(box) }) { v =>
+        switch(mut v, s.way(), "mix", "shuffle", if smart { "Smart shuffle is on" } else if q.shuffle { "Shuffle is on" } else { "Shuffle" }, lamp(q.shuffle), box, size, .Shuffle)
+        if smart { v.row("at", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: box * 0.1, right: box * 0.06, bottom: 0.0 } }) { v =>
+            v.decorative()
+            star(mut v, "star", size * 0.62, BRIGHT)
+        } }
+    }
+}
+
+/// A star with four points: what Spotify has chosen.
+fn star(mut v: ui.View<Msg>, key: str, size: f32, rgb: u32) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let m = size * 0.5
+        let k = size * 0.16
+        let color = ink(rgb)
+        for (x, y) in [(0.0f32, -1.0f32), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
+            c.tri_solid(ui.canvas.Pt.new(m + x * m, m + y * m), ui.canvas.Pt.new(m + y * k - x * k, m + x * k - y * k), ui.canvas.Pt.new(m - y * k - x * k, m - x * k - y * k), color, 0)
         }
     }
 }

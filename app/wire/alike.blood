@@ -86,7 +86,7 @@ fn same_line(a: Line, s: bloodify.State) -> bool {
     a.playing == s.playing && a.ready == s.ready && a.song == s.play.song && same_queue(a.queue, s.queue)
 }
 fn same_queue(p: bloodify.Queue, q: bloodify.Queue) -> bool {
-    p.now == q.now && p.key == q.key && p.seed == q.seed && p.shuffle == q.shuffle && p.repeat == q.repeat && p.from == q.from && p.from_name == q.from_name
+    p.now == q.now && p.key == q.key && p.seed == q.seed && p.shuffle == q.shuffle && p.smart == q.smart && p.repeat == q.repeat && p.from == q.from && p.from_name == q.from_name
         && p.mine == q.mine && p.rest == q.rest && p.past == q.past && p.context == q.context
 }
 
@@ -118,7 +118,7 @@ pub fn End.tell(mut e: End, s: bloodify.State) -> Told {
         let is = (e.id << 32) | e.count
         out.line = .Some(LineTold {
             was: e.is, is, names, playing: s.playing, ready: s.ready, song, now, mine, rest, past, context: CutSongs { head, tail, mid }, from: q.from.clone(), from_name: q.from_name.clone(),
-            shuffle: q.shuffle, repeat: q.repeat, key: q.key, seed: q.seed,
+            shuffle: q.shuffle, smart: q.smart, repeat: q.repeat, key: q.key, seed: q.seed,
         })
         e.is = is
         e.line = Line { playing: s.playing, ready: s.ready, song: s.play.song, queue: q.clone() }
@@ -166,7 +166,7 @@ fn End.read_line(mut e: End, mut songs: bloodify.Songs, t: LineTold) -> Option<L
     let song: Option<u32> = if t.song is .Some(n) { .Some(e.read(n) ?? return .None) } else { .None }
     .Some(Line { playing: t.playing, ready: t.ready, song, queue: bloodify.Queue {
         now, mine: e.their_entries(was.mine, t.mine) ?? return .None, rest: e.their_entries(was.rest, t.rest) ?? return .None, past: e.their_entries(was.past, t.past) ?? return .None,
-        from: t.from.clone(), from_name: t.from_name.clone(), context, shuffle: t.shuffle, repeat: t.repeat, key: t.key, seed: t.seed,
+        from: t.from.clone(), from_name: t.from_name.clone(), context, shuffle: t.shuffle, smart: t.smart, repeat: t.repeat, key: t.key, seed: t.seed,
     } })
 }
 
@@ -285,5 +285,5 @@ pub fn restore_kept(mut s: bloodify.State, text: str) {
     // `restore` only adds: what is sorted no more and sliders that were put back have to go first.
     s.sorts = Map.new()
     s.looks.set = Map.new()
-    s.restore(bloodify.Saved { taper: 1, volume: s.volume.to_f64(), eq, eq_on: s.eq_on, preset: s.preset, shuffle: s.queue.shuffle, repeat: match s.queue.repeat { .Off => 0, .All => 1, .One => 2 }, folders, context: [], now: "", mine: [], songs: [], ..k })
+    s.restore(bloodify.Saved { taper: 1, volume: s.volume.to_f64(), eq, eq_on: s.eq_on, preset: s.preset, shuffle: s.queue.shuffle, smart: s.queue.smart, repeat: match s.queue.repeat { .Off => 0, .All => 1, .One => 2 }, folders, context: [], now: "", mine: [], songs: [], ..k })
 }
