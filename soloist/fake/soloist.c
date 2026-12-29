@@ -2,7 +2,8 @@
 // docs and the real program's `--help` give them. SOLO in the environment is its manner for a test.
 #ifdef _WIN32
 #include "unix.h"
-#elif defined(__APPLE__)
+#else
+#ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
 #define PLATFORM "macos/aarch64"
 #else
@@ -48,7 +49,6 @@ static void sha1(const char *p, size_t n, unsigned char *d) {
     CC_SHA1(p, n, d);
 }
 static int is_locked(const char *p) { return flock(open(p, O_CREAT | O_RDWR, 0666), LOCK_EX | LOCK_NB); }
-#define PLATFORM "macos/aarch64"
 #endif
 
 #ifndef BUILD

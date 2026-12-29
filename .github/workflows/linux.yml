@@ -54,6 +54,17 @@ jobs:
           name: Bloodify-linux-x86_64
           path: out/release/*
           if-no-files-found: error
+      - name: It starts
+        run: |
+          sudo apt-get install -y xvfb imagemagick
+          cp -r out/bloodify-linux "$RUNNER_TEMP/there"
+          sudo mv /usr/local/lib/libwgpu_native.so "$RUNNER_TEMP/"
+          xvfb-run -s '-screen 0 1500x950x24' dbus-run-session -- bash -c '"$0/there/bloodify" & sleep 12; import -window root out/started.png; kill %1' "$RUNNER_TEMP"
+          sudo mv "$RUNNER_TEMP/libwgpu_native.so" /usr/local/lib/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: started-on-linux
+          path: out/started.png
       # Some of the app's tests measure time, and this computer is shared: they get a second chance.
       - name: Tests of the app
         run: source env-linux.sh; blood test app/bloodify app/wire || blood test app/bloodify app/wire

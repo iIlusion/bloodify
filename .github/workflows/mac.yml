@@ -39,6 +39,18 @@ jobs:
           name: Bloodify-macos-arm64
           path: out/release/*
           if-no-files-found: error
+      - name: It starts
+        run: |
+          open out/Bloodify.app
+          sleep 12
+          screencapture -x out/started.png || true
+          pgrep -x Bloodify
+          pkill -x Bloodify
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: started-on-macos
+          path: out/started.png
       # The sound tests compare with what ffmpeg reads and writes.
       - name: ffmpeg
         run: command -v ffmpeg || brew install --quiet ffmpeg
@@ -50,4 +62,9 @@ jobs:
         run: source env.sh; blood test librespot && blood test soloist && blood test sound --timeout 300 && blood test vorbis
       - name: Tests of the visuals
         if: ${{ !cancelled() }}
-        run: source env.sh; blood test visuals/ear_tests.blood visuals/flash_tests.blood visuals/visual_tests.blood visuals/metal --timeout 300
+        run: source env.sh; blood test visuals/ear_tests.blood visuals/flash_tests.blood visuals/visual_tests.blood --timeout 300
+      # This computer is a virtual one, and four of these don't get a stage from its GPU. They are for a real Mac.
+      - name: Tests of Metal
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: source env.sh; blood test visuals/metal --timeout 300

@@ -6,6 +6,7 @@ What it is built from, and where that is written down:
 - vorbis/NOTICE           written from Xiph.Org's specification; what was read beside it
 - app/bloodify/NOTICE     the two typefaces, SIL Open Font License 1.1; the licences lie in app/bloodify/fonts/
 - licenses/minimp3.txt   minimp3, which reads MP3 files on Linux, CC0
+- licenses/wgpu-native.txt  wgpu-native, which draws the visuals on Linux, MIT
 - licenses/Blood-*        Blood, whose standard library, window toolkit, image and shader packages are built in, MIT, and
                           the works that Blood itself is made from
 
