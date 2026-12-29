@@ -64,7 +64,7 @@ fn draw_ask(mut v: ui.View<Msg>, s: State) {
     v.stack("ask", ui.Box { w: px(s.ask_w()), h: px(38.0) }) { v =>
         v.row("field", ui.Box { h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x000000, 0.42)), border_w: 1.0, border: .Some(white(if s.asking || here { 0.26 } else if hot { 0.16 } else { 0.05 })) }) }) { v =>
             if here && s.found.busy { spinner(mut v, "w", 20.0, ink(BLOOD)) } else { symbol(mut v, s.way(), "i", "magnifyingglass", 20.0, 14.0, 2, ink(DIM)) }
-            v.field("q", "Search", q, ui.FieldSpec { h: px(34.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(6.0, 34.0, 15.5), font: ui.Font.sized(15.5, MEDIUM) }) }) { move t => .Query(t) }
+            v.field("q", "Search", q, ui.FieldSpec { h: px(34.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(6.0, 34.0, 15.5), font: font_of(q, ui.Font.sized(15.5, MEDIUM)) }) }) { move t => .Query(t) }
             if s.asking {
                 v.on_key(.Down, ui.Mods {}, .AskedMove(true))
                 v.on_key(.Up, ui.Mods {}, .AskedMove(false))
@@ -141,6 +141,13 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.solo_here() {
             v.rect("l6", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
             draw_solo_row(mut v, s)
+        }
+        if s.tray {
+            v.rect("l7", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+            v.row("tray", ui.Box { h: px(68.0), align: .Center }) { v =>
+                setting(mut v, "s", "Closing the window", if s.to_tray { "The music plays on, and the icon in the tray brings the window back" } else { "Ends Bloodify" })
+                pill(mut v, "b", if s.to_tray { "End it instead" } else { "Keep playing" }, "", false, .ToTray)
+            }
         }
         v.rect("l4", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
         v.row("eq", ui.Box { h: px(68.0), align: .Center }) { v =>

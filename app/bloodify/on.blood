@@ -261,6 +261,8 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             let p = (try s.back.pop()).ok() ?? Place.Home
             s.show(p)
         } else { s.go(.Equalizer) }
+        .PutAway => s.away = true
+        .ToTray => s.to_tray = !s.to_tray
         .EqOn => {
             s.eq_on = !s.eq_on
             s.tell_eq()

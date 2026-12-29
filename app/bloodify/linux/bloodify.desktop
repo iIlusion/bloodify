@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Bloodify
+Comment=Spotify player with equalizer and visualizers
+Exec=bloodify
+Icon=bloodify
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+StartupWMClass=bloodify

@@ -89,7 +89,7 @@ fn draw_bar(mut v: ui.View<Msg>, look: Look, s: State) {
 /// Words that lead somewhere: they light up under the pointer.
 fn words_button(mut v: ui.View<Msg>, key: str, text: str, st: ui.Style, move msg: Msg) {
     let h = std.f32.ceil(st.font.size_pt * 1.42)
-    v.button_box(key, text, .Hug, px(h), v.style(ui.Style { hover_color: .Some(ink(0xffffff)), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), text_align: .Some(.Left), ..st }), msg)
+    v.button_box(key, text, .Hug, px(h), v.style(ui.Style { hover_color: .Some(ink(0xffffff)), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), text_align: .Some(.Left), ..set_in(text, st) }), msg)
 }
 
 /// The artists of a song, each leading to its page. The words are drawn as one line, so nothing moves when the links come;
@@ -105,12 +105,12 @@ fn artists(mut v: ui.View<Msg>, key: str, song: Song, st: ui.Style, room: f32) {
     v.stack(key, ui.Box { w, h: px(h), style: v.style(ui.Style { clip_children: true }) }) { v =>
         line(mut v, "t", song.by, .Fill, st)
         v.row("links", ui.Box { h: px(h) }) { v =>
-            let comma = v.measure_text(", ", st.font)
+            let comma = v.measure_text(", ", font_of(song.by, st.font))
             for i in 0..names.len() {
                 if i > 0 { v.spacer("s$i", px(comma), px(1.0)) }
                 let id = v.id_at("n", i)
                 let hot = v.hover_within(id)
-                let long = v.measure_text(names[i], st.font)
+                let long = v.measure_text(names[i], font_of(song.by, st.font))
                 v.stack_at("n", i, ui.Box { w: px(long), h: px(h) }) { v =>
                     unseen(mut v, "b", names[i], ui.Style { bg: .Some(ui.Color.clear()) }, .Go(.List(song.by_uris[i].clone())))
                     if hot { v.col("u", ui.Box { h: .Fill, justify: .End }) { v =>

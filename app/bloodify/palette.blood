@@ -26,12 +26,18 @@ pub fn State.key_here(s: State, key: str) -> str {
 
 /// A key as this system names it.
 fn key_on(key: str) -> str {
-    if !(std.os.target() is .Windows) { return key.clone() }
+    if std.os.target() is .MacOs { return key.clone() }
     key.replace("⌃⌘F", "F11").replace("  ⌘ ", "  ").replace("⌘ ", "Ctrl ").replace("⌘", "Ctrl+").replace("⌫", "Del")
 }
 
 /// Words that name the computer, as they are right on this system.
-pub fn on_pc(words: str) -> str { if std.os.target() is .Windows { words.replace("Mac", "PC").replace("the Finder", "Explorer").replace("the Keychain", "this PC").replace("The Keychain", "Windows") } else { words.clone() } }
+pub fn on_pc(words: str) -> str {
+    match std.os.target() {
+        .Windows => words.replace("Mac", "PC").replace("the Finder", "Explorer").replace("the Keychain", "this PC").replace("The Keychain", "Windows")
+        .Linux => words.replace("macOS error", "error").replace("macOS", "Bloodify").replace("Mac", "PC").replace("the Finder", "the file manager").replace("the Keychain", "the keyring").replace("Keychain", "keyring")
+        _ => words.clone()
+    }
+}
 
 /// Whether Spotify's own small player can stand in for ours.
 fn State.solo_here(s: State) -> bool { !s.in_panel }

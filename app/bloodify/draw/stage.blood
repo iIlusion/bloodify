@@ -37,7 +37,7 @@ fn draw_stage_over(mut v: ui.View<Msg>, look: Look, s: State, shown: f32) {
                     if s.song_now() is .Some(song) {
                         cover(mut v, look, "c", song.cover, song.album, 84.0, 8.0)
                         v.col("w", ui.Box { gap: 0.0 }) { v =>
-                            v.text_box("t", song.name, .Fill, px(68.0), v.style(type_of(52.0 * look.title, TITLES, 0xffffff)))
+                            v.text_box("t", song.name, .Fill, px(68.0), v.style(set_in(song.name, type_of(52.0 * look.title, TITLES, 0xffffff))))
                             line(mut v, "b", song.by, .Fill, type_of(17.0, MEDIUM, 0xd9cfd0))
                         }
                     }

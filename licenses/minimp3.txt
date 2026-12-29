@@ -1,0 +1,13 @@
+minimp3 (sound/linux/minimp3.h)
+
+Upstream: https://github.com/lieff/minimp3
+Source:   https://raw.githubusercontent.com/lieff/minimp3/master/minimp3.h
+Commit:   928adbca79502dbeb4cd6dc8194c31c36228e221 (2026-12-27T22:54:27Z)
+Fetched:  2026-12-28
+
+License (CC0 1.0 Universal / Public Domain Dedication):
+
+    https://github.com/lieff/minimp3
+    To the extent possible under law, the author(s) have dedicated all copyright and related and neighboring rights to this software to the public domain worldwide.
+    This software is distributed without any warranty.
+    See <http://creativecommons.org/publicdomain/zero/1.0/>.

@@ -57,6 +57,11 @@ pub extern service MacWindow {
     fn line(what: i32, at: f64, total: f64, wake: f64, zoom: f64, font: [u8]) = "bl_line"
     fn pointer_up() -> f64 = "bl_pointer_up"
     fn resources(mut out: [u8]) -> u64 = "bl_resources"
+    /// Linux only: whether there is an icon in the tray, and that the window was put away or is back.
+    fn tray() -> i32 = "bl_tray"
+    fn away(on: i32) = "bl_away"
+    /// Linux only: the family of the system's font for a language.
+    fn font_for(lang: [u8], mut out: [u8]) -> u64 = "bl_font_for"
     fn memory() -> f64 = "bl_memory"
     fn cpu() -> f64 = "bl_cpu"
     fn leave() = "bl_leave"

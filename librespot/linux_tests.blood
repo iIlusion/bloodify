@@ -1,0 +1,54 @@
+namespace librespot
+
+test "linux web layer basics and os_version" {
+    if !(std.os.target() is .Linux) { return }
+    provide { MacCalls, Web.Mac } {
+        assert Web.quiet()
+        assert !Web.os_version().is_empty()
+        assert Web.start(Request { url: "not-a-url" }) == 0
+        assert Web.start(Request { url: "ftp://example.invalid/x" }) == 0
+        assert Web.talk("http://127.0.0.1:9/ws") == 0
+        assert Web.talk("ws:///missing-host") == 0
+    }
+}
+
+test "linux vault layer round-trip" {
+    if !(std.os.target() is .Linux) { return }
+    provide { MacCalls, Vault.Mac("Bloodify linux_tests", true) } {
+        Vault.erase()?
+        assert (Vault.load()?) is .None
+        let secret = b"\x00\x01bloodify-linux-vault\xff"
+        Vault.save(secret)?
+        assert Vault.load()? is .Some(got) && got == secret
+        Vault.erase()?
+        assert (Vault.load()?) is .None
+    }
+}
+
+test "linux disk layer round-trip" {
+    if !(std.os.target() is .Linux) { return }
+    let folder = "/tmp/bloodify-linux-layer-test"
+    provide { MacCalls, Disk.Mac(folder, 128_000) } {
+        Disk.clear()
+        assert Disk.open("../bad.song", true) == 0
+        let name = "00000000000000000000000000000000000000aa.song"
+        let h = Disk.open(name, true)
+        assert h != 0
+        let data = b"hello-bloodify-disk"
+        let mark = b"\x01\x02\x03\x04\x05\x06\x07\x08"
+        assert Disk.put(h, 4096, data, 0, mark)
+        while Disk.state(h) is .Busy {}
+        assert Disk.state(h) is .Ready
+        assert Disk.length(h) == 4096 + data.len()
+        let out: [u8; 19] = [0; 19]
+        assert Disk.get(h, 4096, mut out)
+        assert std.bytes.eq(out, data)
+        let mout: [u8; 8] = [0; 8]
+        assert Disk.get(h, 0, mut mout)
+        assert std.bytes.eq(mout, mark)
+        Disk.close(h)
+        assert Disk.size() > 0
+        Disk.clear()
+        assert Disk.size() == 0
+    }
+}

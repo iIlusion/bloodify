@@ -1,0 +1,42 @@
+#!/bin/bash
+# Builds out/bloodify-linux/: release binary, fonts, license notices, and optional icon/desktop files.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+# shellcheck disable=SC1091
+source env-linux.sh
+
+new="out/.bloodify-linux"
+out="out/bloodify-linux"
+old="out/.bloodify-linux.old"
+cleanup() {
+  rm -rf "$new" "$old"
+}
+trap cleanup EXIT
+
+rm -rf "$new" "$old"
+mkdir -p "$new/fonts"
+
+echo "Building bloodify.main (release)..."
+blood build --release bloodify.main -o "$new/bloodify"
+
+echo "Copying fonts..."
+cp app/bloodify/fonts/*.ttf app/bloodify/fonts/*.txt "$new/fonts/"
+
+echo "Building NOTICES.txt..."
+{
+  cat NOTICE
+  for f in LICENSE librespot/NOTICE vorbis/NOTICE app/bloodify/NOTICE app/bloodify/fonts/*-OFL.txt licenses/*; do
+    printf '\n\n======== %s ========\n\n' "$f"
+    cat "$f"
+  done
+} > "$new/NOTICES.txt"
+
+cp app/bloodify/linux/bloodify.png app/bloodify/linux/bloodify.desktop "$new/"
+
+if [ -d "$out" ]; then
+  mv "$out" "$old"
+fi
+mv "$new" "$out"
+rm -rf "$old"
+
+echo "$out  $(du -sh "$out" | cut -f1)"

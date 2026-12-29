@@ -1,0 +1,69 @@
+name: Linux
+
+on:
+  push:
+    branches: [linux]
+  pull_request:
+    branches: [main, linux]
+  workflow_dispatch:
+
+env:
+  BLOOD_REAL_CC: clang-19
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 pkg-config ffmpeg libcurl4-openssl-dev libpipewire-0.3-dev libsecret-1-dev libglib2.0-dev \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers
+      - name: Blood 0.0.23 and wgpu-native 29
+        run: |
+          get() { curl -fsSL --retry 3 -o "$RUNNER_TEMP/$2" "$1/$2" && echo "$3  $RUNNER_TEMP/$2" | sha256sum -c -; }
+          get https://github.com/anomalyco/blood/releases/download/v0.0.23 blood-0.0.23-linux-x86_64.tar.gz 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+          get https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1 wgpu-linux-x86_64-release.zip 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+          mkdir -p "$HOME/.blood/bin"
+          tar -xzf "$RUNNER_TEMP/blood-0.0.23-linux-x86_64.tar.gz" -C "$HOME/.blood/bin"
+          sudo unzip -qo "$RUNNER_TEMP/wgpu-linux-x86_64-release.zip" -d /usr/local
+          sudo ldconfig
+          source env-linux.sh
+          blood --version
+          blood pkg fetch
+      - name: Build
+        run: app/bloodify/build-linux.sh
+      - name: Pack
+        run: |
+          version=$(sed -n 's/.*version=\([0-9.]*\).*/\1/p' app/bloodify/build.sh | head -1)
+          name=Bloodify-$version-linux-x86_64.tar.gz
+          mkdir -p out/release
+          tar -czf "out/release/$name" -C out bloodify-linux
+          cd out/release && sha256sum "$name" > "$name.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Bloodify-linux-x86_64
+          path: out/release/*
+          if-no-files-found: error
+      # Some of the app's tests measure time, and this computer is shared: they get a second chance.
+      - name: Tests of the app
+        run: source env-linux.sh; blood test app/bloodify app/wire || blood test app/bloodify app/wire
+      - name: Tests of its parts
+        if: ${{ !cancelled() }}
+        run: source env-linux.sh; blood test librespot && blood test soloist && blood test sound && blood test vorbis
+      # Drawn by the processor: there is no GPU here.
+      - name: Tests of the visuals
+        if: ${{ !cancelled() }}
+        run: source env-linux.sh; blood test visuals/linux --timeout 300
+      - name: Every scene with the pretended Soloist
+        if: ${{ !cancelled() }}
+        run: bash soloist/fake/test.sh

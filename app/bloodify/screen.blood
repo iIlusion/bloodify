@@ -131,7 +131,7 @@ const CRISP_LEAST: u64 = 0
 /// Where the soft ones begin; what the first pictures took says soon whether that was too much.
 const SOFT_FIRST: u64 = 2
 
-pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Channel<News>, now: std.sync.Mutex<Now>, ring: std.sync.Mutex<Ring>, frame: std.sync.Mutex<Frame>, wake: () -> ()) needs { visuals.metal.Mtl, visuals.d3d.Gpu, MacAny, std.sys.Clock, std.sys.Fs } {
+pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Channel<News>, now: std.sync.Mutex<Now>, ring: std.sync.Mutex<Ring>, frame: std.sync.Mutex<Frame>, wake: () -> ()) needs { visuals.metal.Mtl, visuals.d3d.Gpu, visuals.linux.Gpu, MacAny, std.sys.Clock, std.sys.Fs } {
     // Read when it is first looked at.
     let owns: Vec<Own> = []
     let tell = false
@@ -205,6 +205,7 @@ pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Cha
                 .Off => {
                     on = false
                     stage.close()
+                    if std.os.target() is .Linux { stage.rest() }
                     frame.with { mut f => f = Frame { n: f.n + 1 } }
                     for k in textures { MacAny.texture_free(k) }
                     textures = []

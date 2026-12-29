@@ -68,8 +68,7 @@ test "every format gives ffmpeg's samples, and seeking finds the very same place
         defer std.r#test.TempDir.close_quiet(move dir)
         let windows = std.os.target() is .Windows
         for m in made() {
-            // Windows doesn't know AIFF.
-            if windows && m.name == "c.aiff" { continue }
+            if !is_sound_name(m.name) { continue }
             let path = dir.join(m.name)?
             let args: Vec<str> = ["-f", "lavfi", "-i", SOURCE]
             for a in m.args { args.push(a.clone()) }

@@ -363,7 +363,7 @@ test "in the panel only keys that work there are named; the app names them all" 
     for label in ["Play", "Next", "Previous", "Shuffle", "Repeat", "Mute", "Add to playlist", "Lyrics", "Queue", "Equalizer", "Now playing", "Visualizer", "Find in this list", "Full screen", "Sliders", "The next visual", "Delete"] { assert !key_of(label).is_empty() && panel.key_here(key_of(label)) == key_on(key_of(label)) }
     // As Settings writes them.
     assert panel.key_here("⌘ K") == "K" && panel.key_here("⌘ +  ⌘ −  ⌘ 0") == "" && panel.key_here("⌘ ↑  ⌘ ↓") == key_on("⌘ ↑  ⌘ ↓") && app.key_here("⌘ K") == key_on("⌘ K")
-    if std.os.target() is .Windows { assert key_on("⌘K") == "Ctrl+K" && key_on("⌘ ↑") == "Ctrl ↑" && key_on("⌃⌘F") == "F11" && on_pc("On This Mac") == "On This PC" }
+    if !(std.os.target() is .MacOs) { assert key_on("⌘K") == "Ctrl+K" && key_on("⌘ ↑") == "Ctrl ↑" && key_on("⌃⌘F") == "F11" && on_pc("On This Mac") == "On This PC" }
 }
 
 test "a line of the words breaks where it may, whole, and no row is wider than the panel" {

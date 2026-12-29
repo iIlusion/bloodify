@@ -124,6 +124,10 @@ pub enum Msg {
     WordsBack
     Equalizer
     EqOn
+    /// The window was closed, but the music plays on.
+    PutAway
+    /// Whether closing the window does that.
+    ToTray
     EqBand { band: u64, db: f32 }
     EqPreset(u64)
     Palette
@@ -506,6 +510,10 @@ pub struct State {
     pub muted: bool = false
     pub eq: sound.Curve = sound.Curve { preamp: 0.0, bands: [0.0; 10] }
     pub eq_on: bool = true
+    /// Linux: whether there is a tray, whether closing the window puts it there, and whether it is there now.
+    pub tray: bool = false
+    pub to_tray: bool = true
+    pub away: bool = false
     pub preset: u64 = 0
     pub eq_open: bool = false
     pub words: Words = .None

@@ -35,6 +35,7 @@ priv fn usual_dirs() -> (str, str) needs { std.sys.Env } {
         return ("$home/Bloodify", "$home/Bloodify/cache")
     }
     let home = std.sys.Env.var("HOME") ?? "/tmp"
+    if std.os.target() is .Linux { return ("${std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"}/bloodify", "${std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "$home/.cache"}/bloodify") }
     ("$home/Library/Application Support/Bloodify", "$home/Library/Caches/Bloodify")
 }
 
@@ -85,7 +86,7 @@ struct Lines {
 }
 
 /// `each` is called in every round with the milliseconds since the start and answers whether to go on; tests use it.
-pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { librespot.World, librespot.MacCalls, soloist.Mac, std.sys.Process, MacAny, MacWindow, ui.WindowHost, ui.MacUnsafeHost, visuals.metal.Mtl, visuals.d3d.Gpu, sound.Mac, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { librespot.World, librespot.MacCalls, soloist.Mac, std.sys.Process, MacAny, MacWindow, ui.WindowHost, ui.MacUnsafeHost, visuals.metal.Mtl, visuals.d3d.Gpu, visuals.linux.Gpu, sound.Mac, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let began = std.sys.Clock.now()
     let d = dirs(mode)
     let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
@@ -127,7 +128,7 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
         let t3 = fork { provide { std.tasks.PoolTasks } { work_on(d.covers, d.made_up, chores, painted, news) { MacAny.wake() } } }
         let t4 = fork { provide { std.tasks.PoolTasks } { work_on(d.covers, d.made_up, chores, painted, news) { MacAny.wake() } } }
         let t5 = fork { solo_on(quiet, soloist.Config { folder: "${d.state}/soloist", cache: "${d.cache}/soloist", entry: if quiet { "Bloodify Soloist test" } else { "Bloodify Soloist" }, testing: quiet }, solo, news, told, now, ring) { MacAny.wake() } }
-        let t7 = fork { provide { visuals.metal.Mtl, visuals.d3d.Gpu } { screen_on(d.visuals, screen, news, now, ring, frame) { MacAny.wake() } } }
+        let t7 = fork { provide { visuals.metal.Mtl, visuals.d3d.Gpu, visuals.linux.Gpu } { screen_on(d.visuals, screen, news, now, ring, frame) { MacAny.wake() } } }
 
         if s.place is .List(u) { let _ = library.try_send(.Ask(.List(u.clone()))) }
         s.tell_volume()
@@ -159,7 +160,7 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
 priv fn window_loop(
     mode: Mode, d: Dirs, mut s: State, began: u64, news: std.sync.Channel<News>, told: std.sync.Channel<Told>, deck: std.sync.Channel<ToPlayer>, late: std.sync.Channel<ToPlayer>, library: std.sync.Channel<ToLibrary>, chores: std.sync.Channel<Chore>,
     painted: std.sync.Channel<Painted>, screen: std.sync.Channel<ToScreen>, solo: std.sync.Channel<ToSolo>, now: std.sync.Mutex<Now>, frame: std.sync.Mutex<Frame>, each: (u64, State) -> bool,
-) -> u8 needs { MacAny, MacWindow, visuals.d3d.Gpu, ui.WindowHost, ui.MacUnsafeHost, std.sys.Clock, std.sys.Stdio } {
+) -> u8 needs { MacAny, MacWindow, visuals.d3d.Gpu, visuals.linux.Gpu, ui.WindowHost, ui.MacUnsafeHost, std.sys.Clock, std.sys.Stdio } {
     let bare = mode.quiet && !mode.window
     let ticks = bare || !(std.os.target() is .MacOs)
     MacWindow.before()
@@ -174,8 +175,10 @@ priv fn window_loop(
     let script: u64 = 0
     let slot = ui.ExternalSlot { raw: 1 }
     let sheet: Vec<u8> = []
+    let shown = ui.ImageId.none()
     let told_time = false
     let owed = false
+    let away = false
     let pulled = false
     let ticked: i64 = 0
     let zoomed: f32 = 1.0
@@ -231,12 +234,21 @@ priv fn window_loop(
         }
         let fading = look.fade_since > 0 || look.wide_since > 0
         let scripted = script < mode.script.len()
+        if std.os.target() is .Linux && !bare {
+            s.tray = MacWindow.tray() != 0
+            if s.away != away {
+                away = s.away
+                MacWindow.away(if away { 1 } else { 0 })
+                owed = true
+            }
+        }
         // The first round doesn't wait: the window is dressed after it.
         if turns < 3 { r.wake_now() }
         let on_ = r.next(
             mut s,
             { s, mut sh =>
-                sh.window_with(ui.app.MAIN, "Bloodify", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(mode.w, mode.h), min: .Some(ui.app.Size.new(960.0, 620.0)), visible: !mode.window }, capacity: 1024 })
+                sh.window_with(ui.app.MAIN, "Bloodify", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(mode.w, mode.h), min: .Some(ui.app.Size.new(960.0, 620.0)), visible: !mode.window && !s.away }, capacity: 1024 })
+                if s.tray && s.to_tray { sh.on_close(.PutAway) }
                 sh.on_change { i => .Resized { w: i.w, h: i.h, focused: i.focused, scale: i.scale } }
                 if scripted { sh.every("script", std.time.millis(mode.beat.to_i64()), .Nothing) }
                 if s.solo.open && (s.solo.state is .Unpaired) { sh.every("pair", std.time.seconds(1), .SoloWaited) }
@@ -249,11 +261,19 @@ priv fn window_loop(
         )
         if !on_ { break }
         turns += 1
+        // Without a display or Vulkan it would try for ever.
+        if !bare && !dressed && std.os.target() is .Linux && t - began > 15_000_000_000 {
+            std.sys.Stdio.eprintln("bloodify: no window. It needs Wayland or X11, a Vulkan driver and wgpu-native 29; app/bloodify/linux/README.md tells more.")
+            return 2
+        }
         // The window has drawn what the layers leave, or no longer show.
         l.tell_line(s, d, look.apart, line_new, t)
         if !dressed && r.is_open(ui.app.MAIN) {
             dressed = true
-            let _ = r.with_window(ui.app.MAIN) { mut w => set_type(mut w, kind, d.fonts) }
+            let _ = r.with_window(ui.app.MAIN) { mut w =>
+                set_type(mut w, kind, d.fonts)
+                set_scripts(mut w)
+            }
             MacWindow.host(r.window_handle(ui.app.MAIN))
             if !bare {
                 if MacWindow.setup(r.window_handle(ui.app.MAIN)) == 0 { return 2 }
@@ -287,6 +307,10 @@ priv fn window_loop(
                     s.go(.List(LOCAL))
                     changed = true
                 }
+            } else if std.os.target() is .Linux && what >= 44 && what <= 46 {
+                // The tray's: the window comes and goes, or all ends.
+                if what == 46 { r.request_quit() } else { s.away = what == 44 && !s.away }
+                r.wake_now()
             } else if what == 44 {
                 let b: [u8; 8192] = [0; 8192]
                 let k = MacWindow.path(mut b)
@@ -418,20 +442,25 @@ priv fn window_loop(
                         // Without a layer under the window, as in tests: its bytes.
                         if sheet.len() != f.w * f.h * 4 { sheet = Vec.filled(f.w * f.h * 4, 0) }
                         if visuals.d3d.Gpu.sheet_read(f.texture, mut sheet) == 1 { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.upload_external(slot, sheet, f.w, f.h, .Bgra8) } }
+                    } else if std.os.target() is .Linux {
+                        // The toolkit takes no texture of another there: its bytes.
+                        if sheet.len() != f.w * f.h * 4 { sheet = Vec.filled(f.w * f.h * 4, 0) }
+                        if visuals.linux.Gpu.sheet_read(f.texture, mut sheet) == 1 { let _ = r.with_window(ui.app.MAIN) { mut w => shown = w.replace_image(shown, sheet, f.w, f.h) } }
                     } else { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.bind_external(slot, .MetalTexture, f.texture, true) } }
                     l.seen_frame = f.n
                     true
                 } else { false }
             }
             if new {
-                look.visual = ui.ImageId.external(slot)
+                look.visual = if std.os.target() is .Linux { shown } else { ui.ImageId.external(slot) }
                 changed = true
             }
         } else if !look.visual.is_none() {
             // The window would hold on to the last picture, as large as itself.
             look.visual = ui.ImageId.none()
             sheet = []
-            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clear_external(slot) }
+            let _ = r.with_window(ui.app.MAIN) { mut w => if std.os.target() is .Linux { w.release_image(shown) } else { let _ = w.clear_external(slot) } }
+            shown = ui.ImageId.none()
         }
 
         if s.play.on != l.busy && !bare {
@@ -623,7 +652,7 @@ pub fn pretend_on(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<New
 pub const KEEP_SONGS: u64 = 500_000_000
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Vault.Mac("Bloodify", false), soloist.Mac, ui.WindowHost, ui.MacUnsafeHost, MacAny, Trail, MacWindow, visuals.metal.Mtl, visuals.d3d.Gpu } {
+    provide { std.sys.Host, std.tasks.PoolTasks, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Vault.Mac("Bloodify", false), soloist.Mac, ui.WindowHost, ui.MacUnsafeHost, MacAny, Trail, MacWindow, visuals.metal.Mtl, visuals.d3d.Gpu, visuals.linux.Gpu } {
         if MacWindow.alone() == 0 { return 0 }
         let songs = "${usual_dirs().1}/songs"
         provide { librespot.Disk.Mac(songs, KEEP_SONGS) } { run_app(Mode {}, { _ms, _s => true }) }

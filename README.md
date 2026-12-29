@@ -1,8 +1,8 @@
 # Bloodify
 
-A Spotify player for the Mac. It plays your Spotify library and the songs on your Mac, and turns into a full-window visualizer.
+A Spotify player for the Mac and Linux. It plays your Spotify library and the songs on your computer, and turns into a full-window visualizer.
 
-It is written in [Blood](https://blood-lang.org), including the Spotify connection and the Ogg Vorbis decoder. The parts only macOS offers (sound output, Keychain, media keys) are C and Objective-C.
+It is written in [Blood](https://blood-lang.org), including the Spotify connection and the Ogg Vorbis decoder. The parts only the system offers (sound output, a safe place for the sign-in, media keys) are C, and Objective-C on the Mac.
 
 ![Home](docs/home.jpg)
 
@@ -10,9 +10,9 @@ It is written in [Blood](https://blood-lang.org), including the Spotify connecti
 
 ## What you need
 
-- A Mac with Apple silicon (M1 or later). It does not run on Intel Macs.
-- macOS 15 or later. It has only been tried on macOS 27.
-- Spotify Premium for Spotify's songs. Songs on your Mac play without an account.
+- A Mac with Apple silicon (M1 or later) and macOS 15 or later. It does not run on Intel Macs, and has only been tried on macOS 27.
+- Or Linux on x86-64, with Wayland or X11, Vulkan and PipeWire. It has only been tried on Arch with Wayland.
+- Spotify Premium for Spotify's songs. Songs on your computer play without an account.
 
 ### Some accounts cannot play
 
@@ -20,7 +20,7 @@ Spotify is closing the way Bloodify gets songs, account by account. Every player
 
 Bloodify finds out as you sign in, says so, and offers another way: **Settings › Soloist**. Songs then play through [Spotify Soloist](https://developer.spotify.com/documentation/soloist), a small helper from Spotify that runs in the background, while you stay in Bloodify. You set it up once:
 
-1. Make a free key on [Spotify's page](https://developer.spotify.com/dashboard/soloist) and copy it. Bloodify takes it from the clipboard as you come back, or you paste it. It stays in your Keychain.
+1. Make a free key on [Spotify's page](https://developer.spotify.com/dashboard/soloist) and copy it. Bloodify takes it from the clipboard as you come back, or you paste it. It stays in your Keychain, or your keyring on Linux.
 2. Bloodify downloads Soloist from Spotify.
 3. Choose "Bloodify" once among the devices in Spotify, in the app or the web player.
 4. Allow System Audio Recording, if you want the visualizers and the equalizer. Only Soloist is heard, and nothing is recorded.
@@ -40,6 +40,10 @@ From then on it opens like any other app. After an update, macOS will ask for st
 
 To check the download: `shasum -a 256 -c Bloodify-0.2.2-arm64.dmg.sha256`
 
+### On Linux
+
+It runs on Linux too, but there is no download yet: [app/bloodify/linux](app/bloodify/linux/README.md) tells how to build it, and what is missing there.
+
 ## What it does
 
 ![A playlist](docs/playlist.jpg)
@@ -52,8 +56,8 @@ To check the download: `shasum -a 256 -c Bloodify-0.2.2-arm64.dmg.sha256`
 - A queue you can reorder, shuffle, repeat, song radio; when a list is over, songs like it go on, as Spotify chooses them
 - Lyrics that follow the song, when Spotify has them; scroll through them, click a line to go there
 - A ten-band equalizer with presets
-- Songs from folders on your Mac: MP3, AAC, ALAC, FLAC, WAV, AIFF
-- Media keys and Now Playing in Control Center
+- Songs from folders on your computer: MP3, FLAC, WAV; on the Mac AAC, ALAC and AIFF too
+- Media keys and Now Playing in Control Center; on Linux in whatever speaks MPRIS, and an icon in the tray
 - Five visuals that follow the music, and your own: each is one small text file. They contain fast, flashing light
 
 It does not control or play on other devices, and it has no offline downloads. Songs you heard are kept on the disk as Spotify sent them, at most 500 MB, but playing them still needs a connection.
@@ -65,6 +69,8 @@ It does not control or play on other devices, and it has no offline downloads. S
 The library in these pictures is made up.
 
 ## Keys
+
+On Linux, Ctrl stands for ⌘, and F11 is full screen.
 
 | | |
 | --- | --- |
@@ -92,6 +98,7 @@ The library in these pictures is made up.
 - The sign-in is in your Keychain, as "Bloodify". Your password never reaches the app.
 - Settings and your library's last state: `~/Library/Application Support/Bloodify`
 - Covers and heard songs: `~/Library/Caches/Bloodify`
+- On Linux they are in your keyring (or a file only you can read), `~/.local/share/bloodify` and `~/.cache/bloodify`
 
 There are no statistics and no trackers. The app talks to Spotify's servers only.
 
@@ -115,7 +122,7 @@ The visualizer needs more of everything; how much depends on the visual and the 
 
 ## Build it
 
-You need Xcode and Blood 0.0.23 ([how to install Blood](https://blood-lang.org)).
+On the Mac you need Xcode and Blood 0.0.23 ([how to install Blood](https://blood-lang.org)). For Linux see [app/bloodify/linux](app/bloodify/linux/README.md).
 
     app/bloodify/build.sh          # makes out/Bloodify.app
     app/bloodify/release.sh        # packs it into out/release

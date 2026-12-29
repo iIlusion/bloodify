@@ -26,9 +26,10 @@ pub struct Folder {
 pub fn is_sound_name(name: str) -> bool {
     let ending = (std.path.extension(name) ?? "").lower()
     match ending {
-        "mp3" | "m4a" | "m4b" | "flac" | "wav" | "wave" => true
-        // Windows can't read these.
-        "aac" | "aif" | "aiff" | "aifc" | "caf" => !(std.os.target() is .Windows)
+        "mp3" | "flac" | "wav" | "wave" => true
+        // Linux can't read these yet.
+        "m4a" | "m4b" => !(std.os.target() is .Linux)
+        "aac" | "aif" | "aiff" | "aifc" | "caf" => std.os.target() is .MacOs
         _ => false
     }
 }

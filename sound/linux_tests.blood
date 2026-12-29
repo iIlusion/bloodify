@@ -1,0 +1,194 @@
+/// Self-contained Linux audio FFI tests (no ffmpeg or audio hardware required).
+namespace sound
+
+priv fn push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFF).to_u8())
+    out.push(((v >> 8) & 0xFF).to_u8())
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFF).to_u8())
+    out.push(((v >> 8) & 0xFF).to_u8())
+    out.push(((v >> 16) & 0xFF).to_u8())
+    out.push(((v >> 24) & 0xFF).to_u8())
+}
+
+priv fn push_bytes(mut out: Vec<u8>, s: [u8]) {
+    for b in s { out.push(b) }
+}
+
+priv fn make_wav_s16(rate: u32, channels: u16, frames: u64) -> Vec<u8> {
+    let ba: u16 = channels * 2
+    let data_bytes: u32 = (frames * ba.to_u64()).to_u32()
+    let out: Vec<u8> = []
+    push_bytes(mut out, b"RIFF")
+    push_u32_le(mut out, 36 + data_bytes)
+    push_bytes(mut out, b"WAVEfmt ")
+    push_u32_le(mut out, 16)
+    push_u16_le(mut out, 1) // PCM
+    push_u16_le(mut out, channels)
+    push_u32_le(mut out, rate)
+    push_u32_le(mut out, rate * ba.to_u32())
+    push_u16_le(mut out, ba)
+    push_u16_le(mut out, 16)
+    push_bytes(mut out, b"data")
+    push_u32_le(mut out, data_bytes)
+    for i in 0..frames {
+        let s: i32 = ((i % 100).to_i32() - 50) * 300
+        let u: u16 = s.to_u16()
+        for _ in 0..channels.to_u64() { push_u16_le(mut out, u) }
+    }
+    out
+}
+
+priv fn open_err(path: str) -> Option<Error> needs { Mac } {
+    try {
+        let f = File.open(path)?
+        f.close()
+        .None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+test "linux: WAV decode, resampling, and exact seek through Blood FFI" {
+    provide { std.sys.Host, Mac } {
+        let dir = std.r#test.TempDir.with_prefix("sound-linux")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+
+        let p44 = dir.join("s16_44.wav")?
+        std.sys.Fs.write(p44, make_wav_s16(44_100, 2, 1000))?
+        let f = File.open(p44)?
+        defer f.close()
+        assert f.format() == .Wav && f.rate() == 44_100.0 && f.channels() == 2 && f.bits() == 16
+        assert f.length() == 1000
+        let all: Vec<f32> = Vec.filled(2000, 0.0)
+        assert f.read(mut all)? == 1000
+        assert f.position() == 1000
+        f.seek(333)?
+        let sub: Vec<f32> = Vec.filled(200, 0.0)
+        assert f.read(mut sub)? == 100
+        assert same_bits(sub, all[666..866])
+
+        let p48 = dir.join("s16_48.wav")?
+        std.sys.Fs.write(p48, make_wav_s16(48_000, 1, 4800))?
+        let f48 = File.open(p48)?
+        defer f48.close()
+        assert f48.format() == .Wav && f48.rate() == 48_000.0 && f48.channels() == 1
+        let seq: Vec<f32> = Vec.filled(f48.length() * 2, 0.0)
+        let got48 = f48.read(mut seq)?
+        assert got48 == f48.length()
+        f48.seek(1234)?
+        let part: Vec<f32> = Vec.filled(200, 0.0)
+        assert f48.read(mut part)? == 100
+        assert same_bits(part, seq[2468..2668])
+    }
+}
+
+test "linux: missing and unsupported files report honest errors" {
+    provide { std.sys.Host, Mac } {
+        let dir = std.r#test.TempDir.with_prefix("sound-linux-err")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+
+        assert open_err(dir.join("absent.wav")?) is .Some(.Missing)
+        let bad = dir.join("fake.mp3")?
+        std.sys.write_text(bad, "not audio")?
+        assert open_err(bad) is .Some(.NotSound)
+        let empty = dir.join("empty.wav")?
+        std.sys.write_text(empty, "")?
+        assert open_err(empty) is .Some(.NotSound)
+    }
+}
+
+// 0.5s 440Hz sine, stereo 44100Hz, 64kbps (4388 bytes, ~0.548s with encoder padding).
+// Generated with:
+//   ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=0.5" \
+//     -ac 2 -codec:a libmp3lame -b:a 64k -write_xing 0 -id3v2_version 0 tone.mp3
+const MP3_FIXTURE_B64: str = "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"
+
+priv fn b64_val(c: u8) -> i32 {
+    if c >= 'A' && c <= 'Z' { return (c - 'A').to_i32() }
+    if c >= 'a' && c <= 'z' { return (c - 'a').to_i32() + 26 }
+    if c >= '0' && c <= '9' { return (c - '0').to_i32() + 52 }
+    if c == '+' { return 62 }
+    if c == '/' { return 63 }
+    -1
+}
+
+priv fn decode_b64(src: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let buf: u32 = 0
+    let bits: u32 = 0
+    for i in 0..src.len() {
+        let c = src.byte(i)
+        if c == '=' { break }
+        let v = b64_val(c)
+        if v < 0 { continue }
+        buf = (buf << 6) | v.to_u32()
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(((buf >> bits) & 0xFF).to_u8())
+        }
+    }
+    out
+}
+
+priv fn max_abs(xs: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for x in xs {
+        let a = if x < 0.0 { 0.0 - x } else { x }
+        if a > m { m = a }
+    }
+    m
+}
+
+test "linux: MP3 decode, seek, and ID3v2 through Blood FFI" {
+    provide { std.sys.Host, Mac } {
+        let dir = std.r#test.TempDir.with_prefix("sound-linux-mp3")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+
+        let mp3 = decode_b64(MP3_FIXTURE_B64)
+        assert mp3.len() == 4388
+        let p = dir.join("tone.mp3")?
+        std.sys.Fs.write(p, mp3)?
+
+        let f = File.open(p)?
+        defer f.close()
+        assert f.format() == .Mp3 && f.rate() == 44_100.0 && f.channels() == 2 && f.bits() == 0
+        assert f.bit_rate() >= 48_000 && f.bit_rate() <= 80_000
+        assert f.length() >= 22_000 && f.length() <= 26_000
+
+        let all: Vec<f32> = Vec.filled(f.length() * 2, 0.0)
+        assert f.read(mut all)? == f.length()
+        assert f.position() == f.length()
+        assert max_abs(all) > 0.05
+
+        let mid = f.length() / 2
+        f.seek(mid)?
+        let half: Vec<f32> = Vec.filled(2000, 0.0)
+        assert f.read(mut half)? == 1000
+        assert max_abs(half) > 0.05
+        assert same_bits(half, all[mid * 2..mid * 2 + 2000])
+
+        f.seek(0)?
+        let again: Vec<f32> = Vec.filled(f.length() * 2, 0.0)
+        assert f.read(mut again)? == f.length()
+        assert same_bits(again, all)
+
+        // ID3v2.4 header with footer flag (0x10) + 10-byte footer
+        let tagged: Vec<u8> = []
+        push_bytes(mut tagged, b"ID3\x04\x00\x10\x00\x00\x00\x10")
+        for _ in 0..16 { tagged.push(0) }
+        push_bytes(mut tagged, b"3DI\x04\x00\x10\x00\x00\x00\x10")
+        for b in mp3 { tagged.push(b) }
+        let pt = dir.join("tagged.mp3")?
+        std.sys.Fs.write(pt, tagged)?
+        let ft = File.open(pt)?
+        defer ft.close()
+        assert ft.format() == .Mp3 && ft.length() == f.length()
+        let t_pcm: Vec<f32> = Vec.filled(ft.length() * 2, 0.0)
+        assert ft.read(mut t_pcm)? == ft.length()
+        assert same_bits(t_pcm, all)
+    }
+}

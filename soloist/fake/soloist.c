@@ -2,8 +2,34 @@
 // docs and the real program's `--help` give them. SOLO in the environment is its manner for a test.
 #ifdef _WIN32
 #include "unix.h"
-#else
+#elif defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
+#define PLATFORM "macos/aarch64"
+#else
+#define _GNU_SOURCE
+#define PLATFORM "linux/x86_64"
+#include <stddef.h>
+#include <stdint.h>
+static void CC_SHA1(const char *p, size_t n, unsigned char *out) {
+    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    for (size_t at = 0, end = (n + 8) / 64 * 64 + 64; at < end; at += 64) {
+        uint32_t w[80], a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (size_t i = 0; i < 64; i++) {
+            size_t k = at + i;
+            uint32_t x = k < n ? (unsigned char)p[k] : k == n ? 0x80 : k >= end - 8 ? (unsigned char)((uint64_t)n * 8 >> 8 * (end - 1 - k)) : 0;
+            w[i / 4] = i % 4 ? w[i / 4] << 8 | x : x;
+        }
+        for (int i = 16; i < 80; i++) { uint32_t x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]; w[i] = x << 1 | x >> 31; }
+        for (int i = 0; i < 80; i++) {
+            uint32_t f = i < 20 ? ((b & c) | (~b & d)) + 0x5A827999 : i < 40 ? (b ^ c ^ d) + 0x6ED9EBA1 : i < 60 ? ((b & c) | (b & d) | (c & d)) + 0x8F1BBCDC : (b ^ c ^ d) + 0xCA62C1D6;
+            uint32_t t = (a << 5 | a >> 27) + f + e + w[i];
+            e = d; d = c; c = b << 30 | b >> 2; b = a; a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+    }
+    for (int i = 0; i < 20; i++) out[i] = h[i / 4] >> (24 - 8 * (i % 4));
+}
+#endif
 #include <arpa/inet.h>
 #include <signal.h>
 #include <stdio.h>

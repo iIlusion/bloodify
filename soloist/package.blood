@@ -13,5 +13,6 @@ Package {
             c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS"]
         }
         macos: Link { c_sources: ["mac/run.c"], c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra"], frameworks: [] }
+        linux: Link { c_sources: ["linux/run.c"], c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra"], libs: [] }
     }
 }

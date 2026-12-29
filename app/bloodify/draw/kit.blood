@@ -127,7 +127,7 @@ fn in_field(x: f32, h: f32, size: f32) -> ui.Insets { ui.Insets.xy(x, std.f32.ro
 /// Text on one line, cut with an ellipsis where it doesn't fit.
 fn line(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, st: ui.Style) {
     let h = std.f32.ceil(st.font.size_pt * 1.42)
-    v.text_box(key, text, w, px(h), v.style(st))
+    v.text_box(key, text, w, px(h), v.style(set_in(text, st)))
 }
 
 /// A short label, or the key that does the same: always one line, as wide as it is, so that both stand on one baseline when
@@ -136,7 +136,7 @@ fn word(mut v: ui.View<Msg>, key: str, text: str, st: ui.Style) {
     let w = wide(mut v, text, st)
     line(mut v, key, text, px(w), st)
 }
-fn wide(mut v: ui.View<Msg>, text: str, st: ui.Style) -> f32 { std.f32.ceil(v.measure_text(text, st.font)) + 2.0 }
+fn wide(mut v: ui.View<Msg>, text: str, st: ui.Style) -> f32 { std.f32.ceil(v.measure_text(text, font_of(text, st.font))) + 2.0 }
 
 /// What a sign needs to know of the window: whether the page rolls, and how many of the screen's pixels a point is.
 @derive(Copy)
@@ -184,7 +184,465 @@ fn symbol(mut v: ui.View<Msg>, way: Way, key: str, name: str, box_: f32, size_: 
         }
         return
     }
+    if std.os.target() is .Linux {
+        // The Linux shell has no SF Symbols and bundled Geist lacks most icon glyphs; draw every
+        // icon as crisp vector shapes on a canvas so icons never render as tofu on any distro.
+        v.col(key, ui.Box { w: px(box), h: px(box), align: .Center, justify: .Center }) { v =>
+            v.decorative()
+            linux_icon(mut v, name, size, weight, color)
+        }
+        return
+    }
     v.system_symbol(key, name, box, size, weight, ui.IconTint.Color { color })
+}
+
+priv fn ic_pt(s: f32, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * s, y * s) }
+priv fn ic_dot(mut c: ui.canvas.Ctx, s: f32, x: f32, y: f32, d: f32, color: ui.Color) {
+    c.line(ic_pt(s, x - 0.004, y), ic_pt(s, x + 0.004, y), ui.canvas.StrokeStyle { width: d, ink: color, caps: ui.CAP_ROUND })
+}
+priv fn ic_rect(mut c: ui.canvas.Ctx, s: f32, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) {
+    c.line(ic_pt(s, x0, y0), ic_pt(s, x1, y0), st)
+    c.line(ic_pt(s, x1, y0), ic_pt(s, x1, y1), st)
+    c.line(ic_pt(s, x1, y1), ic_pt(s, x0, y1), st)
+    c.line(ic_pt(s, x0, y1), ic_pt(s, x0, y0), st)
+}
+priv fn ic_heart(mut c: ui.canvas.Ctx, s: f32, st: ui.canvas.StrokeStyle, filled: bool, color: ui.Color) {
+    if filled {
+        c.tri_solid(ic_pt(s, 0.14, 0.42), ic_pt(s, 0.86, 0.42), ic_pt(s, 0.50, 0.86), color, 0)
+        ic_dot(mut c, s, 0.32, 0.36, s * 0.38, color)
+        ic_dot(mut c, s, 0.68, 0.36, s * 0.38, color)
+    } else {
+        c.arc(ic_pt(s, 0.32, 0.36), s * 0.18, 2.75, 6.2831853, st)
+        c.arc(ic_pt(s, 0.68, 0.36), s * 0.18, 3.1415927, 6.67, st)
+        c.line(ic_pt(s, 0.15, 0.42), ic_pt(s, 0.50, 0.84), st)
+        c.line(ic_pt(s, 0.85, 0.42), ic_pt(s, 0.50, 0.84), st)
+    }
+}
+priv fn ic_speaker(mut c: ui.canvas.Ctx, s: f32, color: ui.Color) {
+    let body = ui.canvas.StrokeStyle { width: std.f32.max(1.2, s * 0.14), ink: color, caps: ui.CAP_ROUND }
+    c.line(ic_pt(s, 0.19, 0.40), ic_pt(s, 0.19, 0.60), body)
+    c.line(ic_pt(s, 0.19, 0.50), ic_pt(s, 0.34, 0.50), body)
+    c.tri_solid(ic_pt(s, 0.25, 0.50), ic_pt(s, 0.48, 0.23), ic_pt(s, 0.48, 0.77), color, 0)
+}
+priv fn ic_plus(mut c: ui.canvas.Ctx, s: f32, cx: f32, cy: f32, r: f32, st: ui.canvas.StrokeStyle) {
+    c.line(ic_pt(s, cx - r, cy), ic_pt(s, cx + r, cy), st)
+    c.line(ic_pt(s, cx, cy - r), ic_pt(s, cx, cy + r), st)
+}
+priv fn ic_folder(mut c: ui.canvas.Ctx, s: f32, st: ui.canvas.StrokeStyle) {
+    c.line(ic_pt(s, 0.14, 0.28), ic_pt(s, 0.38, 0.28), st)
+    c.line(ic_pt(s, 0.38, 0.28), ic_pt(s, 0.46, 0.36), st)
+    c.line(ic_pt(s, 0.46, 0.36), ic_pt(s, 0.86, 0.36), st)
+    c.line(ic_pt(s, 0.86, 0.36), ic_pt(s, 0.86, 0.78), st)
+    c.line(ic_pt(s, 0.86, 0.78), ic_pt(s, 0.14, 0.78), st)
+    c.line(ic_pt(s, 0.14, 0.78), ic_pt(s, 0.14, 0.28), st)
+}
+
+/// Draws a crisp, font-independent vector icon for an SF Symbol name on Linux.
+fn linux_icon(mut v: ui.View<Msg>, name: str, s: f32, weight: u8, color: ui.Color) {
+    v.canvas_static("g", ui.Size { w: s, h: s }) { mut c =>
+        let ws: f32 = if weight >= 2 { 1.15 } else if weight == 1 { 1.0 } else { 0.85 }
+        let sw = std.f32.max(1.25, s * 0.105 * ws)
+        let st = ui.canvas.StrokeStyle { width: sw, ink: color, caps: ui.CAP_ROUND }
+        let thin = ui.canvas.StrokeStyle { width: std.f32.max(1.1, sw * 0.80), ink: color, caps: ui.CAP_ROUND }
+        let heavy = ui.canvas.StrokeStyle { width: std.f32.max(1.5, sw * 1.25), ink: color, caps: ui.CAP_ROUND }
+        match name {
+            "house" | "house.fill" => {
+                c.line(ic_pt(s, 0.12, 0.48), ic_pt(s, 0.50, 0.16), st)
+                c.line(ic_pt(s, 0.50, 0.16), ic_pt(s, 0.88, 0.48), st)
+                c.line(ic_pt(s, 0.21, 0.44), ic_pt(s, 0.21, 0.84), st)
+                c.line(ic_pt(s, 0.79, 0.44), ic_pt(s, 0.79, 0.84), st)
+                c.line(ic_pt(s, 0.21, 0.84), ic_pt(s, 0.79, 0.84), st)
+                if name == "house.fill" {
+                    c.tri_solid(ic_pt(s, 0.21, 0.46), ic_pt(s, 0.50, 0.20), ic_pt(s, 0.79, 0.46), color, 0)
+                    c.line(ic_pt(s, 0.30, 0.56), ic_pt(s, 0.70, 0.56), heavy)
+                    c.line(ic_pt(s, 0.30, 0.68), ic_pt(s, 0.38, 0.68), heavy)
+                    c.line(ic_pt(s, 0.62, 0.68), ic_pt(s, 0.70, 0.68), heavy)
+                    c.line(ic_pt(s, 0.30, 0.78), ic_pt(s, 0.38, 0.78), heavy)
+                    c.line(ic_pt(s, 0.62, 0.78), ic_pt(s, 0.70, 0.78), heavy)
+                } else {
+                    c.line(ic_pt(s, 0.42, 0.84), ic_pt(s, 0.42, 0.58), thin)
+                    c.line(ic_pt(s, 0.58, 0.84), ic_pt(s, 0.58, 0.58), thin)
+                    c.line(ic_pt(s, 0.42, 0.58), ic_pt(s, 0.58, 0.58), thin)
+                }
+            }
+            "music.note.house.fill" => {
+                c.line(ic_pt(s, 0.12, 0.46), ic_pt(s, 0.50, 0.15), st)
+                c.line(ic_pt(s, 0.50, 0.15), ic_pt(s, 0.88, 0.46), st)
+                c.line(ic_pt(s, 0.20, 0.43), ic_pt(s, 0.20, 0.85), st)
+                c.line(ic_pt(s, 0.80, 0.43), ic_pt(s, 0.80, 0.85), st)
+                c.line(ic_pt(s, 0.20, 0.85), ic_pt(s, 0.80, 0.85), st)
+                ic_dot(mut c, s, 0.44, 0.69, std.f32.max(2.0, s * 0.16), color)
+                c.line(ic_pt(s, 0.50, 0.69), ic_pt(s, 0.50, 0.44), thin)
+                c.line(ic_pt(s, 0.50, 0.44), ic_pt(s, 0.63, 0.49), thin)
+            }
+            "sidebar.left" => {
+                ic_rect(mut c, s, 0.14, 0.20, 0.86, 0.80, st)
+                c.line(ic_pt(s, 0.40, 0.20), ic_pt(s, 0.40, 0.80), st)
+                c.line(ic_pt(s, 0.23, 0.36), ic_pt(s, 0.31, 0.36), thin)
+                c.line(ic_pt(s, 0.23, 0.50), ic_pt(s, 0.31, 0.50), thin)
+                c.line(ic_pt(s, 0.23, 0.64), ic_pt(s, 0.31, 0.64), thin)
+            }
+            "list.bullet" => {
+                for y in [0.28f32, 0.50, 0.72] {
+                    ic_dot(mut c, s, 0.20, y, std.f32.max(1.8, sw * 1.15), color)
+                    c.line(ic_pt(s, 0.38, y), ic_pt(s, 0.84, y), st)
+                }
+            }
+            "line.3.horizontal" => {
+                for y in [0.28f32, 0.50, 0.72] {
+                    c.line(ic_pt(s, 0.16, y), ic_pt(s, 0.84, y), st)
+                }
+            }
+            "magnifyingglass" | "plus.magnifyingglass" | "minus.magnifyingglass" => {
+                c.arc(ic_pt(s, 0.43, 0.43), s * 0.27, 0.0, 6.2831853, st)
+                c.line(ic_pt(s, 0.63, 0.63), ic_pt(s, 0.86, 0.86), heavy)
+                if name == "plus.magnifyingglass" {
+                    ic_plus(mut c, s, 0.43, 0.43, 0.12, thin)
+                } else if name == "minus.magnifyingglass" {
+                    c.line(ic_pt(s, 0.31, 0.43), ic_pt(s, 0.55, 0.43), thin)
+                }
+            }
+            "plus" => ic_plus(mut c, s, 0.50, 0.50, 0.31, st),
+            "plus.circle" | "plus.circle.fill" => {
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.36, 0.0, 6.2831853, st)
+                ic_plus(mut c, s, 0.50, 0.50, 0.18, st)
+            }
+            "minus" => c.line(ic_pt(s, 0.19, 0.50), ic_pt(s, 0.81, 0.50), st),
+            "minus.circle" => {
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.36, 0.0, 6.2831853, st)
+                c.line(ic_pt(s, 0.32, 0.50), ic_pt(s, 0.68, 0.50), st)
+            }
+            "xmark" => {
+                c.line(ic_pt(s, 0.22, 0.22), ic_pt(s, 0.78, 0.78), st)
+                c.line(ic_pt(s, 0.78, 0.22), ic_pt(s, 0.22, 0.78), st)
+            }
+            "xmark.circle" | "xmark.circle.fill" => {
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.36, 0.0, 6.2831853, st)
+                c.line(ic_pt(s, 0.36, 0.36), ic_pt(s, 0.64, 0.64), thin)
+                c.line(ic_pt(s, 0.64, 0.36), ic_pt(s, 0.36, 0.64), thin)
+            }
+            "trash" | "trash.fill" => {
+                c.line(ic_pt(s, 0.18, 0.28), ic_pt(s, 0.82, 0.28), st)
+                c.line(ic_pt(s, 0.38, 0.16), ic_pt(s, 0.62, 0.16), st)
+                c.line(ic_pt(s, 0.38, 0.16), ic_pt(s, 0.35, 0.28), thin)
+                c.line(ic_pt(s, 0.62, 0.16), ic_pt(s, 0.65, 0.28), thin)
+                c.line(ic_pt(s, 0.26, 0.28), ic_pt(s, 0.30, 0.84), st)
+                c.line(ic_pt(s, 0.74, 0.28), ic_pt(s, 0.70, 0.84), st)
+                c.line(ic_pt(s, 0.30, 0.84), ic_pt(s, 0.70, 0.84), st)
+                c.line(ic_pt(s, 0.43, 0.42), ic_pt(s, 0.43, 0.70), thin)
+                c.line(ic_pt(s, 0.57, 0.42), ic_pt(s, 0.57, 0.70), thin)
+            }
+            "checkmark" => {
+                c.line(ic_pt(s, 0.18, 0.54), ic_pt(s, 0.41, 0.76), heavy)
+                c.line(ic_pt(s, 0.41, 0.76), ic_pt(s, 0.84, 0.24), heavy)
+            }
+            "checkmark.circle" | "checkmark.circle.fill" => {
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.36, 0.0, 6.2831853, st)
+                c.line(ic_pt(s, 0.32, 0.52), ic_pt(s, 0.45, 0.66), st)
+                c.line(ic_pt(s, 0.45, 0.66), ic_pt(s, 0.70, 0.35), st)
+            }
+            "circle" => c.arc(ic_pt(s, 0.50, 0.50), s * 0.36, 0.0, 6.2831853, st),
+            "ellipsis" => {
+                let d = std.f32.max(2.0, s * 0.14)
+                ic_dot(mut c, s, 0.22, 0.50, d, color)
+                ic_dot(mut c, s, 0.50, 0.50, d, color)
+                ic_dot(mut c, s, 0.78, 0.50, d, color)
+            }
+            "chevron.left" => {
+                c.line(ic_pt(s, 0.64, 0.20), ic_pt(s, 0.34, 0.50), st)
+                c.line(ic_pt(s, 0.34, 0.50), ic_pt(s, 0.64, 0.80), st)
+            }
+            "chevron.right" => {
+                c.line(ic_pt(s, 0.36, 0.20), ic_pt(s, 0.66, 0.50), st)
+                c.line(ic_pt(s, 0.66, 0.50), ic_pt(s, 0.36, 0.80), st)
+            }
+            "chevron.down" => {
+                c.line(ic_pt(s, 0.20, 0.36), ic_pt(s, 0.50, 0.66), st)
+                c.line(ic_pt(s, 0.50, 0.66), ic_pt(s, 0.80, 0.36), st)
+            }
+            "chevron.up" => {
+                c.line(ic_pt(s, 0.20, 0.64), ic_pt(s, 0.50, 0.34), st)
+                c.line(ic_pt(s, 0.50, 0.34), ic_pt(s, 0.80, 0.64), st)
+            }
+            "command" => {
+                ic_rect(mut c, s, 0.36, 0.36, 0.64, 0.64, thin)
+                c.arc(ic_pt(s, 0.26, 0.26), s * 0.12, 1.57, 6.2831853, thin)
+                c.arc(ic_pt(s, 0.74, 0.26), s * 0.12, 3.1415927, 7.85, thin)
+                c.arc(ic_pt(s, 0.26, 0.74), s * 0.12, 0.0, 4.71, thin)
+                c.arc(ic_pt(s, 0.74, 0.74), s * 0.12, -1.57, 3.1415927, thin)
+            }
+            "heart" => ic_heart(mut c, s, st, false, color),
+            "heart.fill" => ic_heart(mut c, s, st, true, color),
+            "heart.slash" => {
+                ic_heart(mut c, s, thin, false, color)
+                c.line(ic_pt(s, 0.16, 0.16), ic_pt(s, 0.84, 0.84), st)
+            }
+            "play.fill" => c.tri_solid(ic_pt(s, 0.24, 0.15), ic_pt(s, 0.84, 0.50), ic_pt(s, 0.24, 0.85), color, 0),
+            "play.square" => {
+                ic_rect(mut c, s, 0.14, 0.18, 0.86, 0.82, st)
+                c.tri_solid(ic_pt(s, 0.40, 0.34), ic_pt(s, 0.68, 0.50), ic_pt(s, 0.40, 0.66), color, 0)
+            }
+            "pause" | "pause.fill" => {
+                let bar = ui.canvas.StrokeStyle { width: std.f32.max(2.0, s * 0.20), ink: color, caps: ui.CAP_ROUND }
+                c.line(ic_pt(s, 0.33, 0.22), ic_pt(s, 0.33, 0.78), bar)
+                c.line(ic_pt(s, 0.67, 0.22), ic_pt(s, 0.67, 0.78), bar)
+            }
+            "backward.fill" => {
+                c.tri_solid(ic_pt(s, 0.50, 0.22), ic_pt(s, 0.10, 0.50), ic_pt(s, 0.50, 0.78), color, 0)
+                c.tri_solid(ic_pt(s, 0.88, 0.22), ic_pt(s, 0.48, 0.50), ic_pt(s, 0.88, 0.78), color, 0)
+            }
+            "forward.fill" => {
+                c.tri_solid(ic_pt(s, 0.12, 0.22), ic_pt(s, 0.52, 0.50), ic_pt(s, 0.12, 0.78), color, 0)
+                c.tri_solid(ic_pt(s, 0.50, 0.22), ic_pt(s, 0.90, 0.50), ic_pt(s, 0.50, 0.78), color, 0)
+            }
+            "shuffle" => {
+                c.line(ic_pt(s, 0.14, 0.30), ic_pt(s, 0.34, 0.30), st)
+                c.line(ic_pt(s, 0.34, 0.30), ic_pt(s, 0.66, 0.70), st)
+                c.line(ic_pt(s, 0.66, 0.70), ic_pt(s, 0.84, 0.70), st)
+                c.line(ic_pt(s, 0.14, 0.70), ic_pt(s, 0.34, 0.70), st)
+                c.line(ic_pt(s, 0.34, 0.70), ic_pt(s, 0.66, 0.30), st)
+                c.line(ic_pt(s, 0.66, 0.30), ic_pt(s, 0.84, 0.30), st)
+                c.line(ic_pt(s, 0.74, 0.18), ic_pt(s, 0.86, 0.30), thin)
+                c.line(ic_pt(s, 0.74, 0.42), ic_pt(s, 0.86, 0.30), thin)
+                c.line(ic_pt(s, 0.74, 0.58), ic_pt(s, 0.86, 0.70), thin)
+                c.line(ic_pt(s, 0.74, 0.82), ic_pt(s, 0.86, 0.70), thin)
+            }
+            "repeat" | "repeat.1" => {
+                c.line(ic_pt(s, 0.28, 0.28), ic_pt(s, 0.74, 0.28), st)
+                c.line(ic_pt(s, 0.26, 0.72), ic_pt(s, 0.72, 0.72), st)
+                c.arc(ic_pt(s, 0.28, 0.50), s * 0.22, 1.57, 4.71, st)
+                c.arc(ic_pt(s, 0.72, 0.50), s * 0.22, -1.57, 1.57, st)
+                c.line(ic_pt(s, 0.64, 0.16), ic_pt(s, 0.76, 0.28), thin)
+                c.line(ic_pt(s, 0.64, 0.40), ic_pt(s, 0.76, 0.28), thin)
+                if name == "repeat.1" {
+                    c.line(ic_pt(s, 0.50, 0.39), ic_pt(s, 0.50, 0.61), thin)
+                    c.line(ic_pt(s, 0.44, 0.44), ic_pt(s, 0.50, 0.39), thin)
+                }
+            }
+            "speaker.wave.1.fill" => {
+                ic_speaker(mut c, s, color)
+                c.arc(ic_pt(s, 0.48, 0.50), s * 0.20, -0.82, 0.82, st)
+            }
+            "speaker.wave.2.fill" => {
+                ic_speaker(mut c, s, color)
+                c.arc(ic_pt(s, 0.48, 0.50), s * 0.18, -0.82, 0.82, thin)
+                c.arc(ic_pt(s, 0.48, 0.50), s * 0.34, -0.85, 0.85, thin)
+            }
+            "speaker.slash.fill" => {
+                ic_speaker(mut c, s, color)
+                c.line(ic_pt(s, 0.64, 0.37), ic_pt(s, 0.86, 0.63), st)
+                c.line(ic_pt(s, 0.86, 0.37), ic_pt(s, 0.64, 0.63), st)
+            }
+            "waveform" => {
+                let bar = ui.canvas.StrokeStyle { width: std.f32.max(1.5, s * 0.11), ink: color, caps: ui.CAP_ROUND }
+                c.line(ic_pt(s, 0.20, 0.42), ic_pt(s, 0.20, 0.58), bar)
+                c.line(ic_pt(s, 0.40, 0.24), ic_pt(s, 0.40, 0.76), bar)
+                c.line(ic_pt(s, 0.60, 0.34), ic_pt(s, 0.60, 0.66), bar)
+                c.line(ic_pt(s, 0.80, 0.18), ic_pt(s, 0.80, 0.82), bar)
+            }
+            "sparkles" | "sparkles.tv" => {
+                if name == "sparkles.tv" {
+                    ic_rect(mut c, s, 0.12, 0.20, 0.88, 0.70, st)
+                    c.line(ic_pt(s, 0.34, 0.82), ic_pt(s, 0.66, 0.82), st)
+                    c.line(ic_pt(s, 0.50, 0.70), ic_pt(s, 0.50, 0.82), thin)
+                    c.line(ic_pt(s, 0.50, 0.33), ic_pt(s, 0.50, 0.57), thin)
+                    c.line(ic_pt(s, 0.38, 0.45), ic_pt(s, 0.62, 0.45), thin)
+                } else {
+                    c.line(ic_pt(s, 0.50, 0.14), ic_pt(s, 0.50, 0.86), st)
+                    c.line(ic_pt(s, 0.14, 0.50), ic_pt(s, 0.86, 0.50), st)
+                    c.line(ic_pt(s, 0.30, 0.30), ic_pt(s, 0.70, 0.70), thin)
+                    c.line(ic_pt(s, 0.70, 0.30), ic_pt(s, 0.30, 0.70), thin)
+                }
+            }
+            "folder" | "folder.fill" => {
+                ic_folder(mut c, s, st)
+                if name == "folder.fill" {
+                    c.line(ic_pt(s, 0.22, 0.50), ic_pt(s, 0.78, 0.50), heavy)
+                    c.line(ic_pt(s, 0.22, 0.64), ic_pt(s, 0.78, 0.64), heavy)
+                }
+            }
+            "folder.badge.plus" => {
+                ic_folder(mut c, s, st)
+                ic_plus(mut c, s, 0.56, 0.57, 0.13, thin)
+            }
+            "music.note" => {
+                ic_dot(mut c, s, 0.34, 0.72, std.f32.max(2.6, s * 0.22), color)
+                c.line(ic_pt(s, 0.43, 0.72), ic_pt(s, 0.43, 0.20), st)
+                c.line(ic_pt(s, 0.43, 0.20), ic_pt(s, 0.74, 0.30), heavy)
+                c.line(ic_pt(s, 0.74, 0.30), ic_pt(s, 0.74, 0.46), thin)
+            }
+            "music.note.list" => {
+                c.line(ic_pt(s, 0.14, 0.30), ic_pt(s, 0.48, 0.30), st)
+                c.line(ic_pt(s, 0.14, 0.50), ic_pt(s, 0.48, 0.50), st)
+                c.line(ic_pt(s, 0.14, 0.70), ic_pt(s, 0.38, 0.70), st)
+                ic_dot(mut c, s, 0.62, 0.70, std.f32.max(2.2, s * 0.20), color)
+                c.line(ic_pt(s, 0.70, 0.70), ic_pt(s, 0.70, 0.26), st)
+                c.line(ic_pt(s, 0.70, 0.26), ic_pt(s, 0.88, 0.34), st)
+            }
+            "person" | "person.fill" => {
+                c.arc(ic_pt(s, 0.50, 0.33), s * 0.16, 0.0, 6.2831853, st)
+                c.arc(ic_pt(s, 0.50, 0.84), s * 0.31, 3.1415927, 6.2831853, st)
+            }
+            "pin" | "pin.fill" | "pin.slash" => {
+                c.line(ic_pt(s, 0.30, 0.20), ic_pt(s, 0.70, 0.20), heavy)
+                c.line(ic_pt(s, 0.38, 0.20), ic_pt(s, 0.38, 0.48), st)
+                c.line(ic_pt(s, 0.62, 0.20), ic_pt(s, 0.62, 0.48), st)
+                c.line(ic_pt(s, 0.26, 0.54), ic_pt(s, 0.74, 0.54), heavy)
+                c.line(ic_pt(s, 0.50, 0.54), ic_pt(s, 0.50, 0.86), st)
+                if name == "pin.slash" {
+                    c.line(ic_pt(s, 0.18, 0.18), ic_pt(s, 0.82, 0.82), st)
+                }
+            }
+            "pencil" | "square.and.pencil" => {
+                c.line(ic_pt(s, 0.22, 0.78), ic_pt(s, 0.72, 0.22), heavy)
+                c.tri_solid(ic_pt(s, 0.16, 0.84), ic_pt(s, 0.20, 0.66), ic_pt(s, 0.34, 0.80), color, 0)
+            }
+            "link" => {
+                c.line(ic_pt(s, 0.38, 0.62), ic_pt(s, 0.62, 0.38), st)
+                c.arc(ic_pt(s, 0.34, 0.66), s * 0.18, 0.4, 3.5, st)
+                c.arc(ic_pt(s, 0.66, 0.34), s * 0.18, -2.7, 0.4, st)
+            }
+            "quote.bubble" => {
+                c.line(ic_pt(s, 0.16, 0.20), ic_pt(s, 0.84, 0.20), st)
+                c.line(ic_pt(s, 0.84, 0.20), ic_pt(s, 0.84, 0.68), st)
+                c.line(ic_pt(s, 0.84, 0.68), ic_pt(s, 0.46, 0.68), st)
+                c.line(ic_pt(s, 0.46, 0.68), ic_pt(s, 0.28, 0.84), st)
+                c.line(ic_pt(s, 0.28, 0.84), ic_pt(s, 0.28, 0.68), st)
+                c.line(ic_pt(s, 0.28, 0.68), ic_pt(s, 0.16, 0.68), st)
+                c.line(ic_pt(s, 0.16, 0.68), ic_pt(s, 0.16, 0.20), st)
+                c.line(ic_pt(s, 0.32, 0.38), ic_pt(s, 0.68, 0.38), thin)
+                c.line(ic_pt(s, 0.32, 0.52), ic_pt(s, 0.58, 0.52), thin)
+            }
+            "slider.vertical.3" => {
+                let d = std.f32.max(2.0, s * 0.16)
+                c.line(ic_pt(s, 0.22, 0.18), ic_pt(s, 0.22, 0.82), thin)
+                c.line(ic_pt(s, 0.50, 0.18), ic_pt(s, 0.50, 0.82), thin)
+                c.line(ic_pt(s, 0.78, 0.18), ic_pt(s, 0.78, 0.82), thin)
+                ic_dot(mut c, s, 0.22, 0.38, d, color)
+                ic_dot(mut c, s, 0.50, 0.64, d, color)
+                ic_dot(mut c, s, 0.78, 0.34, d, color)
+            }
+            "slider.horizontal.3" => {
+                let d = std.f32.max(2.0, s * 0.16)
+                c.line(ic_pt(s, 0.16, 0.26), ic_pt(s, 0.84, 0.26), thin)
+                c.line(ic_pt(s, 0.16, 0.50), ic_pt(s, 0.84, 0.50), thin)
+                c.line(ic_pt(s, 0.16, 0.74), ic_pt(s, 0.84, 0.74), thin)
+                ic_dot(mut c, s, 0.36, 0.26, d, color)
+                ic_dot(mut c, s, 0.66, 0.50, d, color)
+                ic_dot(mut c, s, 0.44, 0.74, d, color)
+            }
+            "gear" | "gearshape" | "gearshape.fill" => {
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.20, 0.0, 6.2831853, st)
+                for k in 0u64..8 {
+                    let a = k.to_f32() * 0.78539816
+                    let (ca, sa) = (a.cos(), a.sin())
+                    c.line(ic_pt(s, 0.50 + ca * 0.27, 0.50 + sa * 0.27), ic_pt(s, 0.50 + ca * 0.40, 0.50 + sa * 0.40), heavy)
+                }
+            }
+            "square.stack" => {
+                c.line(ic_pt(s, 0.28, 0.18), ic_pt(s, 0.82, 0.18), thin)
+                c.line(ic_pt(s, 0.82, 0.18), ic_pt(s, 0.82, 0.70), thin)
+                ic_rect(mut c, s, 0.16, 0.30, 0.70, 0.84, st)
+            }
+            "square.grid.2x2" => {
+                ic_rect(mut c, s, 0.16, 0.16, 0.43, 0.43, thin)
+                ic_rect(mut c, s, 0.57, 0.16, 0.84, 0.43, thin)
+                ic_rect(mut c, s, 0.16, 0.57, 0.43, 0.84, thin)
+                ic_rect(mut c, s, 0.57, 0.57, 0.84, 0.84, thin)
+            }
+            "square.grid.3x3" => {
+                let d = std.f32.max(1.8, s * 0.15)
+                for y in [0.22f32, 0.50, 0.78] {
+                    for x in [0.22f32, 0.50, 0.78] { ic_dot(mut c, s, x, y, d, color) }
+                }
+            }
+            "text.append" | "text.badge.plus" => {
+                c.line(ic_pt(s, 0.14, 0.28), ic_pt(s, 0.82, 0.28), st)
+                c.line(ic_pt(s, 0.14, 0.50), ic_pt(s, 0.62, 0.50), st)
+                c.line(ic_pt(s, 0.14, 0.72), ic_pt(s, 0.46, 0.72), st)
+                ic_plus(mut c, s, 0.72, 0.68, 0.14, st)
+            }
+            "text.line.first.and.arrowtriangle.forward" => {
+                c.tri_solid(ic_pt(s, 0.14, 0.20), ic_pt(s, 0.34, 0.30), ic_pt(s, 0.14, 0.40), color, 0)
+                c.line(ic_pt(s, 0.44, 0.30), ic_pt(s, 0.86, 0.30), st)
+                c.line(ic_pt(s, 0.14, 0.54), ic_pt(s, 0.86, 0.54), st)
+                c.line(ic_pt(s, 0.14, 0.76), ic_pt(s, 0.86, 0.76), st)
+            }
+            "dot.radiowaves.left.and.right" => {
+                ic_dot(mut c, s, 0.50, 0.50, std.f32.max(2.0, s * 0.16), color)
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.22, -0.80, 0.80, thin)
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.37, -0.80, 0.80, thin)
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.22, 2.34, 3.94, thin)
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.37, 2.34, 3.94, thin)
+            }
+            "arrow.uturn.backward" => {
+                c.line(ic_pt(s, 0.20, 0.34), ic_pt(s, 0.60, 0.34), st)
+                c.arc(ic_pt(s, 0.60, 0.55), s * 0.21, -1.57, 1.57, st)
+                c.line(ic_pt(s, 0.60, 0.76), ic_pt(s, 0.28, 0.76), st)
+                c.line(ic_pt(s, 0.34, 0.20), ic_pt(s, 0.18, 0.34), thin)
+                c.line(ic_pt(s, 0.34, 0.48), ic_pt(s, 0.18, 0.34), thin)
+            }
+            "arrow.up.left.and.arrow.down.right" => {
+                c.line(ic_pt(s, 0.18, 0.18), ic_pt(s, 0.44, 0.44), st)
+                c.line(ic_pt(s, 0.18, 0.18), ic_pt(s, 0.38, 0.18), st)
+                c.line(ic_pt(s, 0.18, 0.18), ic_pt(s, 0.18, 0.38), st)
+                c.line(ic_pt(s, 0.82, 0.82), ic_pt(s, 0.56, 0.56), st)
+                c.line(ic_pt(s, 0.82, 0.82), ic_pt(s, 0.62, 0.82), st)
+                c.line(ic_pt(s, 0.82, 0.82), ic_pt(s, 0.82, 0.62), st)
+            }
+            "clock" => {
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.36, 0.0, 6.2831853, st)
+                c.line(ic_pt(s, 0.50, 0.29), ic_pt(s, 0.50, 0.50), thin)
+                c.line(ic_pt(s, 0.50, 0.50), ic_pt(s, 0.66, 0.58), thin)
+            }
+            "clock.arrow.circlepath" => {
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.34, -2.1, 3.6, st)
+                c.line(ic_pt(s, 0.16, 0.28), ic_pt(s, 0.16, 0.47), thin)
+                c.line(ic_pt(s, 0.16, 0.47), ic_pt(s, 0.35, 0.44), thin)
+                c.line(ic_pt(s, 0.50, 0.32), ic_pt(s, 0.50, 0.50), thin)
+                c.line(ic_pt(s, 0.50, 0.50), ic_pt(s, 0.64, 0.58), thin)
+            }
+            "exclamationmark.circle" => {
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.36, 0.0, 6.2831853, st)
+                c.line(ic_pt(s, 0.50, 0.30), ic_pt(s, 0.50, 0.56), st)
+                ic_dot(mut c, s, 0.50, 0.70, std.f32.max(1.8, sw * 1.1), color)
+            }
+            "exclamationmark.triangle" | "exclamationmark.triangle.fill" => {
+                c.line(ic_pt(s, 0.50, 0.16), ic_pt(s, 0.14, 0.82), st)
+                c.line(ic_pt(s, 0.50, 0.16), ic_pt(s, 0.86, 0.82), st)
+                c.line(ic_pt(s, 0.14, 0.82), ic_pt(s, 0.86, 0.82), st)
+                c.line(ic_pt(s, 0.50, 0.38), ic_pt(s, 0.50, 0.58), thin)
+                ic_dot(mut c, s, 0.50, 0.70, std.f32.max(1.6, sw), color)
+            }
+            "wifi.slash" => {
+                c.arc(ic_pt(s, 0.50, 0.76), s * 0.44, -2.35, -0.79, thin)
+                c.arc(ic_pt(s, 0.50, 0.76), s * 0.28, -2.35, -0.79, thin)
+                ic_dot(mut c, s, 0.50, 0.76, std.f32.max(2.0, s * 0.14), color)
+                c.line(ic_pt(s, 0.16, 0.18), ic_pt(s, 0.84, 0.84), st)
+            }
+            "keyboard" => {
+                ic_rect(mut c, s, 0.10, 0.26, 0.90, 0.74, st)
+                for x in [0.24f32, 0.40, 0.56, 0.72] {
+                    ic_dot(mut c, s, x, 0.42, std.f32.max(1.4, sw * 0.95), color)
+                }
+                c.line(ic_pt(s, 0.28, 0.60), ic_pt(s, 0.72, 0.60), thin)
+            }
+            "star" | "star.fill" => {
+                let outer = 0.38f32
+                let inner = 0.16f32
+                let px0 = 0.50f32
+                let py0 = 0.52f32
+                for k in 0u64..10 {
+                    let a0 = -1.5707963 + k.to_f32() * 0.6283185
+                    let a1 = -1.5707963 + (k + 1).to_f32() * 0.6283185
+                    let r0 = if k % 2 == 0 { outer } else { inner }
+                    let r1 = if k % 2 == 0 { inner } else { outer }
+                    c.line(ic_pt(s, px0 + a0.cos() * r0, py0 + a0.sin() * r0), ic_pt(s, px0 + a1.cos() * r1, py0 + a1.sin() * r1), thin)
+                }
+            }
+            _ => ic_dot(mut c, s, 0.50, 0.50, std.f32.max(2.0, s * 0.22), color),
+        }
+    }
 }
 
 /// The words of a button that shows none, for VoiceOver.
@@ -320,7 +778,7 @@ fn cover(mut v: ui.View<Msg>, look: Look, key: str, url: str, name: str, size: f
                     if first.is_empty() { std.text.push_char(mut first, ch) }
                 }
                 v.col("c", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
-                    v.text("l", first, v.style(ui.Style { color: .Some(white(0.92)), font: ui.Font.aligned(size * 0.5, TITLES, .Center) }))
+                    v.text("l", first, v.style(ui.Style { color: .Some(white(0.92)), font: font_of(first, ui.Font.aligned(size * 0.5, TITLES, .Center)) }))
                 }
             }
         } else {

@@ -1,8 +1,15 @@
 /// Spotify's program on this Mac: fetched from Spotify, unpacked beside the old one, and used only when it bears Spotify's
-/// signature. Every build works for 90 days from the day it was built.
+/// signature. For Linux Spotify signs none: there it is HTTPS alone that says whose it is. Every build works for 90 days from the day it was built.
 namespace soloist
 
-pub fn download() -> str { "https://soloist-builds.spotifycdn.com/${if std.os.target() is .Windows { "soloist_release_windows_x86_64.zip" } else { "soloist_release_osx_arm64.tar.gz" }}" }
+pub fn download() -> str {
+    let build = match std.os.target() {
+        .Windows => "windows_x86_64.zip"
+        .Linux => if std.os.host_arch_raw() is .Some(.Aarch64) { "arm64.tar.gz" } else { "x86_64.tar.gz" }
+        _ => "osx_arm64.tar.gz"
+    }
+    "https://soloist-builds.spotifycdn.com/soloist_release_$build"
+}
 priv fn program_name() -> str { if std.os.target() is .Windows { "soloist.exe" } else { "soloist" } }
 /// Spotify's Developer ID, as Apple gave it out, and this program of theirs.
 priv const SIGNER: str = "=identifier \"com.spotify.soloist\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"2FNC3A47ZF\""
@@ -60,7 +67,7 @@ priv fn last_day(version: str) -> Option<i64> {
 priv fn check(folder: str, signed: bool) -> Option<i64> needs { Mac, std.sys.Clock, std.sys.Process, std.sys.Fs, librespot.Journal } {
     let program = "$folder/${program_name()}"
     if !(std.sys.Fs.exists(program) ?? false) { return .None }
-    if std.os.target() is .Windows { if signed && Mac.signed(program, "Spotify AB") != 1 { return .None } } else if signed && tool("/usr/bin/codesign", ["--verify", "--strict", "-R", SIGNER, program.clone()]) is .None { return .None }
+    if std.os.target() is .Windows { if signed && Mac.signed(program, "Spotify AB") != 1 { return .None } } else if signed && !(std.os.target() is .Linux) && tool("/usr/bin/codesign", ["--verify", "--strict", "-R", SIGNER, program.clone()]) is .None { return .None }
     last_day(tool(program, ["--version"]) ?? return .None)
 }
 

@@ -85,8 +85,8 @@ fn State.solo_on_(mut s: State, m: Msg, mut cmds: ui.Cmds<Msg>) {
 fn State.solo_news(mut s: State, state: SoloState, hears: Hears, mut cmds: ui.Cmds<Msg>) {
     s.solo.state = state.clone()
     s.solo.hears = hears
-    // Windows asks nobody, so nor do we: it is only tried.
-    if std.os.target() is .Windows && s.solo.open && (state is .Ready) && (s.solo.settled is .Unknown) && (hears is .Unknown) { s.solo_asks.push(.Listen) }
+    // Windows and Linux ask nobody, so nor do we: it is only tried.
+    if !(std.os.target() is .MacOs) && s.solo.open && (state is .Ready) && (s.solo.settled is .Unknown) && (hears is .Unknown) { s.solo_asks.push(.Listen) }
     if s.solo.open && (hears is .Yes | .No) && (s.solo.settled is .Unknown) {
         s.solo.settled = hears
         s.solo_ready(mut cmds)
@@ -162,11 +162,12 @@ fn draw_solo(mut v: ui.View<Msg>, look: Look, s: State) {
     let h: f32 = 366.0
     let step = s.solo_step()
     let windows = std.os.target() is .Windows
+    let mac = std.os.target() is .MacOs
     let (nth, title, text, button): (u64, str, str, str) = match step {
-        .Key => (0, if s.solo.found { "Found your key" } else { "Get your key" }, if s.solo.found { if windows { "It was on your clipboard. It stays on this PC, enciphered." } else { "It was on your clipboard. It goes into this Mac's Keychain." } } else { "Soloist, a small helper from Spotify, plays the songs. It needs a free key: make one on Spotify's page and copy it." }, if s.solo.text.trim().is_empty() { "Open Spotify's page" } else { "Go on" })
+        .Key => (0, if s.solo.found { "Found your key" } else { "Get your key" }, if s.solo.found { if windows { "It was on your clipboard. It stays on this PC, enciphered." } else { on_pc("It was on your clipboard. It goes into the Keychain.") } } else { "Soloist, a small helper from Spotify, plays the songs. It needs a free key: make one on Spotify's page and copy it." }, if s.solo.text.trim().is_empty() { "Open Spotify's page" } else { "Go on" })
         .Fetch => (0, if s.solo.state is .Fetching { .. } { "Downloading from Spotify" } else { "Starting" }, "Nothing to do. It goes on by itself.", "")
         .Pair => (1, "Choose Bloodify in Spotify", if windows { "Open Spotify, the app or the web player, and play something. Then pick \"Bloodify\" in its list of devices.\nOnly this once. If Windows asks about soloist.exe and your network, allow it." } else { "Open Spotify, the app or the web player, and play something. Then pick \"Bloodify\" in its list of devices.\nOnly this once." }, "")
-        .Hear | .Done if windows => (2, "Almost there", "Nothing to do. It goes on by itself.", "")
+        .Hear | .Done if !mac => (2, "Almost there", "Nothing to do. It goes on by itself.", "")
         .Hear | .Done => (2, "Keep the visualizers and the equalizer", "For these Bloodify has to hear Soloist. macOS calls that System Audio Recording and asks you now.\nOnly Soloist is heard, and nothing is recorded.", if s.solo.hears is .Asking { "macOS is asking…" } else { "Allow" })
         .Bad => (0, "That didn't work", if s.solo.state is .Failed(t) { t.clone() } else { "" }, "Try again")
     }
@@ -203,7 +204,7 @@ fn draw_solo(mut v: ui.View<Msg>, look: Look, s: State) {
                 if !button.is_empty() { pill(mut v, "go", button, "", true, .SoloGo) }
                 v.row("no", ui.Box { w: .Hug, h: px(36.0), align: .Center }) { v =>
                     match step {
-                        .Hear | .Done if windows => {}
+                        .Hear | .Done if !mac => {}
                         .Hear | .Done => words_button(mut v, "b", "Not now", type_of(14.5, MEDIUM, DIM), .SoloDeaf)
                         _ => words_button(mut v, "b", "Later", type_of(14.5, MEDIUM, DIM), .SoloClose)
                     }

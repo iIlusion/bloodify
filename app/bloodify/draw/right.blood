@@ -88,7 +88,7 @@ fn draw_glimpse(mut v: ui.View<Msg>, look: Look, s: State, vs: Vec<Verse>, song:
         v.on_click(.Show(.Lyrics))
         line(mut v, "h", "Lyrics", .Fill, type_of(15.5, HALF, TEXT))
         for i in at..std.num.min(at + 3, vs.len()) {
-            line(mut v, ["a", "b", "c"][i - at], if vs[i].words.is_empty() { "♪" } else { vs[i].words }, .Fill, ui.Style { color: .Some(if i == at { ink(0xffffff) } else { white(0.72) }), font: ui.Font.sized(21.0, BOLD) })
+            line(mut v, ["a", "b", "c"][i - at], if vs[i].words.is_empty() { if std.os.target() is .Linux { "•••" } else { "♪" } } else { vs[i].words }, .Fill, ui.Style { color: .Some(if i == at { ink(0xffffff) } else { white(0.72) }), font: ui.Font.sized(21.0, BOLD) })
         }
     }
 }
@@ -232,7 +232,7 @@ fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32, size: f
         .Missing => "No words for this song"
         .Plain(ls) => {
             v.scroll("words", ui.Box { h: .Fill, gap: size * 0.4, pad: ui.Insets { left: size, top: size * 2.0, right: size, bottom: size * 4.0 } }) { v =>
-                for i in 0..ls.len() { v.item_styled(i, ls[i], v.style(type_of(size * 0.8, HALF, 0xd9cfd0))) }
+                for i in 0..ls.len() { v.item_styled(i, ls[i], v.style(set_in(ls[i], type_of(size * 0.8, HALF, 0xd9cfd0)))) }
             }
             return
         }
@@ -253,7 +253,7 @@ fn lay_verses(mut v: ui.View<Msg>, vs: Vec<Verse>, w: f32, size: f32) -> Laid {
     let l = Laid { rows: [], tops: [], row: std.f32.ceil(size * 1.28), air: std.f32.ceil(size * 0.75) }
     let y: f32 = 0.0
     for x in vs {
-        let rows = broken(mut v, if x.words.is_empty() { "♪" } else { x.words }, ui.Font.sized(size, BOLD), w)
+        let rows = broken(mut v, if x.words.is_empty() { if std.os.target() is .Linux { "•••" } else { "♪" } } else { x.words }, ui.Font.sized(size, BOLD), w)
         l.tops.push(y)
         y += rows.len().to_f32() * l.row + l.air
         l.rows.push(rows)
@@ -299,7 +299,7 @@ fn draw_verse(mut v: ui.View<Msg>, l: Laid, i: u64, now: Option<u64>, size: f32)
     v.stack_at("verse", i, ui.Box { h: px(l.tops[i + 1] - l.tops[i]), pad: ui.Insets { left: size * 0.7, top: 0.0, right: size * 0.7, bottom: 0.0 } }) { v =>
         v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: size * 0.4, top: l.air * 0.5, right: size * 0.4, bottom: 0.0 } }) { v =>
             v.decorative()
-            for k in 0..l.rows[i].len() { v.row_ix(k, ui.Box { h: px(l.row) }) { v => v.text_box("t", l.rows[i][k], .Fill, px(l.row), v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, BOLD) })) } }
+            for k in 0..l.rows[i].len() { v.row_ix(k, ui.Box { h: px(l.row) }) { v => v.text_box("t", l.rows[i][k], .Fill, px(l.row), v.style(ui.Style { color: .Some(color), font: font_of(l.rows[i][k], ui.Font.sized(size, BOLD)) })) } }
         }
         // Only the line that is sung is lit: the one under the pointer gets a ground.
         unseen(mut v, "b", std.text.join(l.rows[i], " "), ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }, .WordsAt(i))
@@ -308,7 +308,8 @@ fn draw_verse(mut v: ui.View<Msg>, l: Laid, i: u64, now: Option<u64>, size: f32)
 
 /// Text in rows that fit into `w`: broken at spaces, between the signs of Chinese and Japanese, and inside of a word only
 /// where nothing else helps.
-fn broken(mut v: ui.View<Msg>, text: str, font: ui.Font, w: f32) -> Vec<str> {
+fn broken(mut v: ui.View<Msg>, text: str, latin: ui.Font, w: f32) -> Vec<str> {
+    let font = font_of(text, latin)
     if v.measure_text(text, font) <= w { return [text.clone()] }
     let out: Vec<str> = []
     let row: str = ""

@@ -1,0 +1,15 @@
+/// `visuals.linux`: `visuals.metal` for Linux. The same `Stage`, drawn by WebGPU (wgpu-native, on Vulkan).
+Package {
+    name: "visuals.linux"
+    deps: [Dep { name: "visuals" }]
+    caps: []
+    ffi: Ffi {
+        symbols: ["vl_*"]
+        linux: Link {
+            c_sources: ["gpu.c"]
+            c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra", "-I/usr/local/include"]
+            libs: ["wgpu_native", "pthread"]
+            ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
+        }
+    }
+}
