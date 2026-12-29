@@ -599,6 +599,88 @@ test "in a Jam a song of ours is told from one that others chose" {
     assert !chosen_by_others("b2", "b", [])
 }
 
+priv fn waits(uri: str, queued: bool) -> soloist.Entry { soloist.Entry { uri: uri.clone(), name: "", by: "", ms: 0, queued } }
+
+test "what lay in Soloist's queue before our song is passed over" {
+    let line: Vec<soloist.Entry> = [waits("old", true), waits("ours", true), waits("more", false)]
+    assert left_over("old", "ours", line, [])
+    assert !left_over("ours", "ours", line, [])
+    assert !left_over("ours", "ours", line, ["ours"])
+    // Ours, under another address.
+    let after: Vec<soloist.Entry> = [waits("more", false)]
+    assert !left_over("ours2", "ours", after, [])
+    assert left_over("old", "", [], ["old"]) && !left_over("more", "", line, [])
+}
+
+/// Plays the last song of a list, and answers its address.
+priv fn at_the_end(mut s: State, mut cmds: ui.Cmds<Msg>) -> str {
+    on(mut s, .PlayList { uri: "spotify:playlist:p0", mixed: false }, mut cmds)
+    s.asks = []
+    s.queue.mine = []
+    s.queue.repeat = .Off
+    s.queue.start("spotify:playlist:p0", "late night, red light", s.queue.context.clone(), .Some(s.queue.context.len() - 1))
+    if s.queue.now is .Some(e) { s.start_at(e, 0, mut cmds) }
+    if s.song_now() is .Some(x) { x.uri.clone() } else { "" }
+}
+
+test "after a list's last song goes what Spotify chooses, also when that comes late" {
+    for late in [false, true] {
+        let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
+        let last = at_the_end(mut s, mut cmds)
+        let n = s.queue.context.len()
+        assert s.asks.any({ a => if a is .GoOn { of, list, heard } { of == last && list == "spotify:playlist:p0" && heard.len() > 0 && heard[heard.len() - 1] == last } else { false } })
+        if late {
+            on(mut s, .Next, mut cmds)
+            assert s.play.on && s.play.loading
+        }
+        let songs: Vec<Song> = [pretend_song(9000), pretend_song(9002)]
+        let first = songs[0].uri.clone()
+        // An answer for another song changes nothing.
+        s.news(.WentOn { of: "spotify:track:x", songs: songs.clone(), why: "" }, mut cmds)
+        assert s.queue.context.len() == n
+        s.news(.WentOn { of: last.clone(), songs, why: "" }, mut cmds)
+        assert s.queue.context.len() == n + 2 && s.going_on.is_empty()
+        if !late {
+            assert s.ready is .Some(_) && s.next_from() == "Next, songs like these"
+            on(mut s, .Next, mut cmds)
+        }
+        assert s.song_now() is .Some(x) && x.uri == first && s.play.on
+    }
+}
+
+test "a song that was started by itself goes on too" {
+    let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
+    s.queue.mine = []
+    s.queue.repeat = .Off
+    on(mut s, .PlaySong(3), mut cmds)
+    let song = s.lib.songs.get(3).uri.clone()
+    assert s.asks.any({ a => if a is .GoOn { of, list, .. } { of == song && list.is_empty() } else { false } })
+    s.news(.WentOn { of: song, songs: [pretend_song(9000)], why: "" }, mut cmds)
+    assert s.queue.rest.len() == 1 && s.ready is .Some(_) && s.next_from() == "Next"
+}
+
+test "when nothing goes on after a list, Play begins its last song anew" {
+    let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
+    s.offline = true
+    let last = at_the_end(mut s, mut cmds)
+    assert s.going_on.is_empty()
+    s.told(.Ended(s.playing), mut cmds)
+    assert !s.play.on && !s.play.loading
+    s.orders = []
+    on(mut s, .Toggle, mut cmds)
+    assert s.play.on && s.orders.any({ o => if o is .Play { uri, from_ms, .. } { uri == last && from_ms == 0 } else { false } })
+    // And no answer from Spotify ends in words.
+    s.offline = false
+    last = at_the_end(mut s, mut cmds)
+    on(mut s, .Next, mut cmds)
+    s.news(.WentOn { of: last, songs: [], why: "No answer" }, mut cmds)
+    assert !s.play.on && !s.play.loading && s.play.trouble == "No answer"
+    // A song that was left at its very end begins anew too.
+    s.play.at_ms = (if s.song_now() is .Some(x) { x.ms } else { 0 }) - 100
+    on(mut s, .Toggle, mut cmds)
+    assert s.play.on && s.play.at_ms == 0
+}
+
 test "a link to a Jam in the search opens the Jam's window with it" {
     let s = State {}
     let cmds = ui.Cmds.new<Msg>()

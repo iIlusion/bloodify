@@ -638,6 +638,7 @@ priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
     s.ticket += 1
     s.playing = s.ticket
     s.ready = .None
+    s.going_on = ""
     s.took_ms = 0
     s.play = Play { song: .Some(e.song), on: true, loading: true }
     s.halt = .None
@@ -650,8 +651,15 @@ priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
 fn State.skip(mut s: State, asked: bool, mut cmds: ui.Cmds<Msg>) {
     for _ in 0..s.queue.len() + s.queue.context.len() + 1 {
         let .Some(e) = s.queue.next(asked) else {
-            s.play.on = false
-            s.play.loading = false
+            s.go_on()
+            let wait = !s.going_on.is_empty()
+            s.play.on = wait
+            s.play.loading = wait
+            s.play.waited = 0
+            s.play.at_ms = 0
+            // The player knows no song any more: Play begins this one anew.
+            s.playing = 0
+            s.ready = .None
             s.orders.push(.Stop)
             return
         }
@@ -660,6 +668,41 @@ fn State.skip(mut s: State, asked: bool, mut cmds: ui.Cmds<Msg>) {
             return
         }
     }
+}
+
+/// Nothing follows the song that plays: Spotify is asked what it would go on with.
+priv fn State.go_on(mut s: State) {
+    let of = if s.song_now() is .Some(x) && x.uri.starts_with("spotify:track:") { x.uri.clone() } else { "" }
+    // The rest of the list may still be on its way.
+    let whole = if s.lib.list(s.queue.from) is .Some(l) { l.rows.len() >= l.total } else { true }
+    if of.is_empty() || !whole || s.offline || s.jam_led() || !(s.queue.repeat is .Off) {
+        s.going_on = ""
+        return
+    }
+    if s.going_on == of { return }
+    s.going_on = of.clone()
+    let past = s.queue.past
+    let heard = [s.lib.songs.get(past[i].song).uri.clone() for i in (if past.len() > 4 { past.len() - 4 } else { 0 })..past.len()]
+    heard.retain { u => u.starts_with("spotify:track:") }
+    heard.push(of.clone())
+    s.asks.push(.GoOn { of, list: if s.queue.from.starts_with("spotify:") { s.queue.from.clone() } else { "" }, heard })
+}
+
+/// What Spotify goes on with is here.
+fn State.went_on(mut s: State, of: str, songs: Vec<Song>, why: str, mut cmds: ui.Cmds<Msg>) {
+    if of.is_empty() || s.going_on != of { return }
+    s.going_on = ""
+    let all = [s.lib.songs.put(x.clone()) for x in songs]
+    let new = [n for n in all if !s.queue.context.contains(n)]
+    s.queue.lengthen(if new.is_empty() { all } else { new })
+    if s.playing != 0 {
+        if !all.is_empty() { s.prepare() }
+        return
+    }
+    // The last song is over already. Who has pressed Pause meanwhile hears nothing.
+    let wait = s.play.on
+    s.play.loading = false
+    if wait && all.is_empty() { s.stand_still(.No, if why.is_empty() { "Spotify has nothing that goes on from here" } else { why }) } else if wait { s.skip(false, mut cmds) }
 }
 
 /// Goes back to the last song that can be played; where there is none, this one begins anew.
@@ -688,6 +731,7 @@ pub fn State.prepare(mut s: State) {
     let .Some(e) = s.queue.peek(false) else {
         if s.ready is .Some(_) { s.orders.push(.NoNext) }
         s.ready = .None
+        s.go_on()
         return
     }
     let same = if s.ready is .Some((_, key)) { key == e.key } else { false }
@@ -720,8 +764,11 @@ priv fn State.toggle(mut s: State, mut cmds: ui.Cmds<Msg>) {
 
 fn State.start_at(mut s: State, e: Entry, at: u64, mut cmds: ui.Cmds<Msg>) {
     s.start(e, mut cmds)
-    s.play.at_ms = at
-    for i in 0..s.orders.len() { if s.orders[i] is .Play { ticket, uri, .. } { s.orders[i] = .Play { ticket, uri: uri.clone(), from_ms: at, paused: false } } }
+    // At its very end there is nothing left to hear.
+    let ms = s.lib.songs.get(e.song).ms
+    let from = if ms > 0 && at + 2000 > ms { 0 } else { at }
+    s.play.at_ms = from
+    for i in 0..s.orders.len() { if s.orders[i] is .Play { ticket, uri, .. } { s.orders[i] = .Play { ticket, uri: uri.clone(), from_ms: from, paused: false } } }
 }
 
 /// The song from the last time and its place, while nobody has played anything yet.

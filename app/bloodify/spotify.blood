@@ -588,9 +588,27 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
             let _ = news.try_send(.PageOf(if d.songs.get_view(uri) is .Some(x) { x.album_uri.clone() } else { "" }))
         }
         .TryKeys => d.trying = true
+        .GoOn { of, list, heard } => {
+            let songs: Vec<Song> = []
+            let why = ""
+            try { songs = Desk.after(mut s, of, list, heard)? } catch { e => why = say_error(e) }
+            for x in songs { d.songs.insert(x.uri.clone(), x.clone()) }
+            let _ = news.try_send(.WentOn { of: of.clone(), songs, why })
+        }
         .Where { ticket, songs } => d.where = .Some(Search { ticket, songs: songs.clone(), left: [p.uri.text() for p in d.own] })
         .SignIn | .SignOut | .Folders(_) | .Radio(_) => {}
     }
+}
+
+/// The songs that go on after a list. Where Spotify's own choice isn't to be had, it is the radio of the last song.
+priv fn Desk.after(mut s: librespot.Session, of: str, list: str, heard: Vec<str>) -> Vec<Song> needs { librespot.World } fails { librespot.Error } {
+    let last = librespot.Uri.parse(of)?
+    let uris: Vec<librespot.Uri> = try { s.autoplay(librespot.Uri.parse(if list.is_empty() { of } else { list })?, [librespot.Uri.parse(u)? for u in heard])? } catch { e => {
+        passed_over(e)
+        []
+    } }
+    if uris.is_empty() { uris = s.radio(last)? }
+    [song_of(t) for t in s.tracks(uris)? if t is .Some(t)]
 }
 
 priv fn Desk.names_of(mut d: Desk, mut s: librespot.Session, users: Vec<str>) needs { librespot.World } {

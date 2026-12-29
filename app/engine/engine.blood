@@ -523,6 +523,8 @@ fn Engine.hear(mut e: Engine, line: u64, move m: bloodify.wire.FromPage, wanted:
                         e.all(.Folders(xs.clone()))
                     }
                 }
+                // The answer comes to the state here, not to the page's.
+                .GoOn { of, .. } => e.s.going_on = of.clone()
                 .SignIn => {
                     e.s.guest = false
                     e.s.who = .Waiting

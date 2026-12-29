@@ -165,6 +165,7 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.right_scroll = std.f32.min(s.right_scroll, s.line_most())
         }
         .JamAsked(asked) => s.jam.asked = asked
+        .WentOn { of, songs, why } => s.went_on(of, songs, why, mut cmds)
         .Pretend => {
             let p = pretend_state()
             s.lib = p.lib
@@ -203,7 +204,7 @@ priv fn State.list_here(mut s: State, uri: str, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// The music stops on this song, and the window says why until something plays.
-priv fn State.stand_still(mut s: State, refused: Refused, why: str) {
+fn State.stand_still(mut s: State, refused: Refused, why: str) {
     s.play.loading = false
     s.play.on = false
     s.play.trouble = if refused == .No { why.clone() } else { "Not played" }

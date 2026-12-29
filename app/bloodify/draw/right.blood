@@ -203,7 +203,12 @@ fn jam_parts(mut v: ui.View<Msg>, look: Look, s: State, x: JamSong, size: f32) {
     if s.jam_who(x.uid) is .Some(p) { cover(mut v, look, "p", p.picture, p.name, 32.0, 16.0) }
 }
 
-fn State.next_from(s: State) -> str { if s.queue.list_name().is_empty() { "Next" } else { "Next from ${s.queue.list_name()}" } }
+fn State.next_from(s: State) -> str {
+    // Past the list's own rows stand the songs that go on after it.
+    let own = if s.lib.list(s.queue.from) is .Some(l) { l.total } else { s.queue.context.len() }
+    if s.queue.rest.len() > 0 && s.queue.rest[0].place >= own { return "Next, songs like these" }
+    if s.queue.list_name().is_empty() { "Next" } else { "Next from ${s.queue.list_name()}" }
+}
 
 /// The line that is sung at `ms`.
 pub fn verse_at(vs: Vec<Verse>, ms: u64) -> Option<u64> {

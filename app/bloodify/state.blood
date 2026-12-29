@@ -522,6 +522,8 @@ pub struct State {
     pub ready: Option<(u64, u64)> = .None
     /// A list to play as soon as it is here, and whether mixed.
     pub when_here: Option<(str, bool)> = .None
+    /// The last song of a list, while what goes on after it is asked for.
+    pub going_on: str = ""
     pub w: f32 = 1280.0
     pub h: f32 = 820.0
     pub focused: bool = true
@@ -585,6 +587,8 @@ pub enum Ask {
     PageOf(str)
     /// Whether Spotify gives this account song keys, when there is nothing else to do.
     TryKeys
+    /// What Spotify would play after a list, `of` its last song: the list ("" for none), and what was heard before, the latest last.
+    GoOn { of: str, list: str, heard: Vec<str> }
     /// How much the kept songs take, after clearing them or not.
     Kept { clear: bool }
     /// In which of the person's playlists these songs are.
@@ -636,6 +640,7 @@ pub enum News {
     JamAsked(Vec<(str, str)>)
     /// The made-up library, whole.
     Pretend
+    WentOn { of: str, songs: Vec<Song>, why: str }
 }
 
 /// What the player tells.

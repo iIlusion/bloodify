@@ -184,6 +184,16 @@ test "Spotify's home page" {
     assert h.shelves[0].cards.len() == 1 && h.shelves[0].cards[0].note == "The best & more" && h.shelves[0].cards[0].by.is_empty()
 }
 
+test "what goes on after a list" {
+    let a = Uri.parse("spotify:track:4uLU6hMCjMI75M1A2tKUQC")?
+    let b = Uri.parse("spotify:track:0VjIjW4GlUZAMYd2vXMi3b")?
+    let sent = autoplay_message(a, [b])
+    // Each address behind its field's number and its length.
+    assert sent.len() == 76 && sent[0] == 0x0A && sent[1] == 36 && sent[38] == 0x12
+    let told = "{\"pages\":[{\"tracks\":[{\"uri\":\"$a\"},{\"uri\":\"spotify:delimiter\"},{\"uri\":\"$b\"}]},{\"tracks\":[{\"uri\":\"$a\"}]}]}"
+    assert songs_in(std.bytes.of_str(told), "a test")? == [a, b]
+}
+
 test "the time zone by its hours" {
     // 23 o'clock in Brazil is 2 o'clock in UTC, on the next day.
     assert zone_of(21) == "Etc/GMT+3" && zone_of(-3) == "Etc/GMT+3"

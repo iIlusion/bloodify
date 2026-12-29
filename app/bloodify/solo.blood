@@ -60,6 +60,9 @@ priv linear struct Solo {
     next: Option<(u64, str)>
     queued: str = ""
     stale: Vec<str>
+    /// The song that is passed over just now, and since when: it is told of more than once.
+    passed: str = ""
+    passed_at: u64 = 0
     /// In a Jam (`true`: ours) others choose songs too. `line` is what Soloist says comes next.
     jam: Option<bool> = .None
     line: Vec<soloist.Entry>
@@ -219,12 +222,17 @@ priv fn Solo.heard_of(mut p: Solo, n: soloist.Now, told: std.sync.Channel<Told>)
         let _ = told.try_send(.Started { ticket: p.ticket, ms: (std.sys.Clock.now() - p.asked) / 1_000_000 })
         return
     }
-    if !n.uri.is_empty() && n.uri != p.real {
-        if p.stale.find_index({ x => x == n.uri }) is .Some(i) {
-            let _ = p.stale.remove(i) ?? ""
+    if !n.uri.is_empty() && (n.uri != p.real || p.is_again(n)) {
+        let t = std.sys.Clock.now()
+        if n.uri == p.passed && t - p.passed_at < PASSING { return }
+        if left_over(n.uri, p.queued, p.line, p.stale) {
+            if p.stale.find_index({ x => x == n.uri }) is .Some(i) { let _ = p.stale.remove(i) ?? "" }
+            p.passed = n.uri.clone()
+            p.passed_at = t
             p.s.next()
             return
         }
+        p.passed = ""
         if p.next is .Some((ticket, uri)) && uri == p.queued {
             p.ticket = ticket
             p.uri = uri.clone()
@@ -236,11 +244,13 @@ priv fn Solo.heard_of(mut p: Solo, n: soloist.Now, told: std.sync.Channel<Told>)
             let _ = told.try_send(.Followed(p.ticket))
         } else {
             // It went on by itself, to something nobody chose.
+            if !p.queued.is_empty() && n.uri != p.queued { p.stale.push(p.queued.clone()) }
             p.queued = ""
             p.over(told)
         }
         return
     }
+    p.passed = ""
     let theirs = p.jam == .Some(false)
     if n.status is .Idle && p.on && !theirs {
         p.over(told)
@@ -262,6 +272,22 @@ priv fn Solo.heard_of(mut p: Solo, n: soloist.Now, told: std.sync.Channel<Told>)
         p.thin = thin
         let _ = told.try_send(.Thin(thin))
     }
+}
+
+/// So long a song that is passed over may take to go. One that is still there then lies in the queue twice.
+priv const PASSING: u64 = 500_000_000
+
+/// Whether the song that has just ended has begun once more, because it lay in Soloist's queue too: it was handed over, and
+/// then somebody pressed Next. Or it repeats.
+priv fn Solo.is_again(p: Solo, n: soloist.Now) -> bool {
+    if !p.passed.is_empty() { return left_over(n.uri, p.queued, p.line, p.stale) }
+    (p.sought is .None) && n.ms > 0 && p.from_ms + 5000 > n.ms && n.at_ms < 1000 && (n.uri == p.queued || p.stale.contains(n.uri))
+}
+
+/// Whether `uri`, which has begun, lay in Soloist's queue before ours, `queued`. Spotify keeps that queue, also when Bloodify
+/// was closed meanwhile and knows nothing of it any more.
+fn left_over(uri: str, queued: str, line: Vec<soloist.Entry>, stale: Vec<str>) -> bool {
+    uri != queued && (stale.contains(uri) || !queued.is_empty() && line.any({ e => e.uri == queued || e.queued && e.uri == uri }))
 }
 
 /// Whether `uri`, which has begun, is somebody else's: ours, `queued`, still waits in the line then. Under another address
@@ -356,6 +382,8 @@ priv fn Solo.look(mut p: Solo, news: std.sync.Channel<News>, told: std.sync.Chan
             .Refused(why) => if !p.begun && !p.uri.is_empty() && p.on { let _ = told.try_send(.Failed { ticket: p.ticket, why: on_pc(why), passing: true, refused: .No }) }
             .Queue(q) => {
                 p.line = q.clone()
+                // The song that plays lies there too, from an earlier time: once it begins again the line no longer has it.
+                if (p.jam is .None) && p.begun && p.real != p.queued && !p.stale.contains(p.real) && q.any({ e => e.queued && e.uri == p.real }) { p.stale.push(p.real.clone()) }
                 // By itself it tells only the first ten.
                 if !p.asking && q.len() == 10 { p.ask_line() } else {
                     p.asking = false
@@ -364,6 +392,10 @@ priv fn Solo.look(mut p: Solo, news: std.sync.Channel<News>, told: std.sync.Chan
             }
             .Missed(_) => {}
         }
+    }
+    if !p.passed.is_empty() && std.sys.Clock.now() - p.passed_at > PASSING {
+        let n = p.s.now()
+        p.heard_of(n, told)
     }
     if p.s.device() != p.device {
         p.device = p.s.device()
