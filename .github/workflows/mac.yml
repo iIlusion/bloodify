@@ -1,0 +1,53 @@
+name: Mac
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Blood 0.0.23
+        run: |
+          file=blood-0.0.23-macos-arm64.tar.gz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" "https://github.com/anomalyco/blood/releases/download/v0.0.23/$file"
+          echo "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355  $RUNNER_TEMP/$file" | shasum -a 256 -c -
+          mkdir -p "$HOME/.blood/bin"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$HOME/.blood/bin"
+          source env.sh
+          blood --version
+          blood pkg fetch
+      - name: Build
+        run: app/bloodify/build.sh
+      - name: Pack
+        run: app/bloodify/release.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Bloodify-macos-arm64
+          path: out/release/*
+          if-no-files-found: error
+      # The sound tests compare with what ffmpeg reads and writes.
+      - name: ffmpeg
+        run: command -v ffmpeg || brew install --quiet ffmpeg
+      # Some of the app's tests measure time, and this computer is shared: they get a second chance.
+      - name: Tests of the app
+        run: source env.sh; blood test app/bloodify app/wire || blood test app/bloodify app/wire
+      - name: Tests of its parts
+        if: ${{ !cancelled() }}
+        run: source env.sh; blood test librespot && blood test soloist && blood test sound --timeout 300 && blood test vorbis
+      - name: Tests of the visuals
+        if: ${{ !cancelled() }}
+        run: source env.sh; blood test visuals/ear_tests.blood visuals/flash_tests.blood visuals/visual_tests.blood visuals/metal --timeout 300

@@ -2,9 +2,9 @@ name: Linux
 
 on:
   push:
-    branches: [linux]
+    branches: ['**']
   pull_request:
-    branches: [main, linux]
+    branches: [main]
   workflow_dispatch:
 
 env:
@@ -26,7 +26,7 @@ jobs:
       - name: Libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-19 pkg-config ffmpeg libcurl4-openssl-dev libpipewire-0.3-dev libsecret-1-dev libglib2.0-dev \
+          sudo apt-get install -y clang-19 patchelf pkg-config ffmpeg libcurl4-openssl-dev libpipewire-0.3-dev libsecret-1-dev libglib2.0-dev \
             libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers
       - name: Blood 0.0.23 and wgpu-native 29
         run: |
@@ -59,7 +59,7 @@ jobs:
         run: source env-linux.sh; blood test app/bloodify app/wire || blood test app/bloodify app/wire
       - name: Tests of its parts
         if: ${{ !cancelled() }}
-        run: source env-linux.sh; blood test librespot && blood test soloist && blood test sound && blood test vorbis
+        run: source env-linux.sh; blood test librespot && blood test soloist && blood test sound --timeout 300 && blood test vorbis
       # Drawn by the processor: there is no GPU here.
       - name: Tests of the visuals
         if: ${{ !cancelled() }}

@@ -483,6 +483,17 @@ fn linux_icon(mut v: ui.View<Msg>, name: str, s: f32, weight: u8, color: ui.Colo
                 c.arc(ic_pt(s, 0.50, 0.33), s * 0.16, 0.0, 6.2831853, st)
                 c.arc(ic_pt(s, 0.50, 0.84), s * 0.31, 3.1415927, 6.2831853, st)
             }
+            "person.2.fill" => {
+                ic_dot(mut c, s, 0.36, 0.34, s * 0.30, color)
+                ic_dot(mut c, s, 0.72, 0.38, s * 0.24, color)
+                c.arc(ic_pt(s, 0.36, 0.84), s * 0.24, 3.1415927, 6.2831853, heavy)
+                c.arc(ic_pt(s, 0.72, 0.84), s * 0.19, 4.4, 6.2831853, heavy)
+            }
+            "info.circle" => {
+                c.arc(ic_pt(s, 0.50, 0.50), s * 0.38, 0.0, 6.2831853, st)
+                ic_dot(mut c, s, 0.50, 0.32, sw * 1.2, color)
+                c.line(ic_pt(s, 0.50, 0.47), ic_pt(s, 0.50, 0.70), st)
+            }
             "pin" | "pin.fill" | "pin.slash" => {
                 c.line(ic_pt(s, 0.30, 0.20), ic_pt(s, 0.70, 0.20), heavy)
                 c.line(ic_pt(s, 0.38, 0.20), ic_pt(s, 0.38, 0.48), st)

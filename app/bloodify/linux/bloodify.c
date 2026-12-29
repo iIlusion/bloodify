@@ -1524,3 +1524,6 @@ void bl_give_back(void) {
 
 // Everything is saved before `bl_leave()` is called; exit without waiting on network threads.
 void bl_leave(void) { _exit(0); }
+
+/* Spotify's links are for Windows only so far. */
+void bl_links(void) {}

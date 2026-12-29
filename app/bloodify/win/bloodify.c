@@ -23,7 +23,7 @@
 #include <wctype.h>
 
 // The same as in `build.sh`; `release.sh` makes sure of it.
-#define VERSION "0.2.3"
+#define VERSION "0.3.0"
 
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 float blood_ui_ui_scale(uint64_t host);

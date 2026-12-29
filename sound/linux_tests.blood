@@ -52,6 +52,7 @@ priv fn open_err(path: str) -> Option<Error> needs { Mac } {
 }
 
 test "linux: WAV decode, resampling, and exact seek through Blood FFI" {
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, Mac } {
         let dir = std.r#test.TempDir.with_prefix("sound-linux")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -86,6 +87,7 @@ test "linux: WAV decode, resampling, and exact seek through Blood FFI" {
 }
 
 test "linux: missing and unsupported files report honest errors" {
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, Mac } {
         let dir = std.r#test.TempDir.with_prefix("sound-linux-err")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -144,6 +146,7 @@ priv fn max_abs(xs: [f32]) -> f32 {
 }
 
 test "linux: MP3 decode, seek, and ID3v2 through Blood FFI" {
+    if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, Mac } {
         let dir = std.r#test.TempDir.with_prefix("sound-linux-mp3")?
         defer std.r#test.TempDir.close_quiet(move dir)

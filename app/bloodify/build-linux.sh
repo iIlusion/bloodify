@@ -31,6 +31,10 @@ echo "Building NOTICES.txt..."
   done
 } > "$new/NOTICES.txt"
 
+# Few systems have wgpu-native: the program looks for it beside itself first.
+cp -L "$(ldd "$new/bloodify" | awk '/libwgpu_native/ {print $3}')" "$new/"
+patchelf --set-rpath '$ORIGIN:/usr/local/lib' "$new/bloodify"
+
 cp app/bloodify/linux/bloodify.png app/bloodify/linux/bloodify.desktop "$new/"
 
 if [ -d "$out" ]; then

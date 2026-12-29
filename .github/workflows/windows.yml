@@ -2,9 +2,9 @@ name: Windows
 
 on:
   push:
-    branches: [windows]
+    branches: ['**']
   pull_request:
-    branches: [windows]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
