@@ -45,9 +45,9 @@ jobs:
       - name: Pack
         run: |
           version=$(sed -n 's/.*version=\([0-9.]*\).*/\1/p' app/bloodify/build.sh | head -1)
-          name=Bloodify-$version-linux-x86_64.tar.gz
+          name=Bloodify-$version-linux-x86_64.tar.xz
           mkdir -p out/release
-          tar -czf "out/release/$name" -C out bloodify-linux
+          tar -C out -c bloodify-linux | xz -9e > "out/release/$name"
           cd out/release && sha256sum "$name" > "$name.sha256"
       - uses: actions/upload-artifact@v7
         with:

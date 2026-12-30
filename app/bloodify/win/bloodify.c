@@ -23,7 +23,7 @@
 #include <wctype.h>
 
 // The same as in `build.sh`; `release.sh` makes sure of it.
-#define VERSION "0.3.2"
+#define VERSION "0.3.3"
 
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 float blood_ui_ui_scale(uint64_t host);
@@ -601,9 +601,10 @@ static DWORD g_copies;
 
 #define WAKE_TIMER 0xB100D
 #define REST_TIMER 0xB1010
-// So long after the window was put away Windows gets back the memory that only a window needs. What the music touches returns
-// at once, the rest as the window does.
+// So long after the start, and after the person went to another window or put this one away, Windows gets back the memory of
+// ours and Soloist's that nobody touches: nine tenths are left over from the start. What is in use returns within a moment.
 #define REST_AFTER 10000
+void so_rest(void);
 // ---- Spotify's links, `spotify:..`: Windows starts us with one once the person has chosen us for them
 
 #define LINK_MOST 2000
@@ -682,9 +683,9 @@ static LRESULT CALLBACK beside(HWND w, UINT m, WPARAM a, LPARAM b, UINT_PTR id, 
     }
     if (m == WM_DESTROY) { bl_quitting(); KillTimer(w, WAKE_TIMER); KillTimer(w, REST_TIMER); atomic_store(&g_host, 0); keep_place(); g_window = NULL; }
     if (m == WM_SIZE && atomic_exchange(&g_visible, a != SIZE_MINIMIZED) != (a != SIZE_MINIMIZED)) bl_wake();
-    if (m == WM_SIZE && a != SIZE_MINIMIZED) { KillTimer(w, REST_TIMER); vd_fit(); }
-    if (m == WM_SIZE && a == SIZE_MINIMIZED) SetTimer(w, REST_TIMER, REST_AFTER, NULL);
-    if (m == WM_TIMER && a == REST_TIMER) { KillTimer(w, REST_TIMER); SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); return 0; }
+    if (m == WM_SIZE && a != SIZE_MINIMIZED) vd_fit();
+    if ((m == WM_SIZE && a == SIZE_MINIMIZED) || (m == WM_ACTIVATE && LOWORD(a) == WA_INACTIVE)) SetTimer(w, REST_TIMER, REST_AFTER, NULL);
+    if (m == WM_TIMER && a == REST_TIMER) { KillTimer(w, REST_TIMER); so_rest(); SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); return 0; }
     if (m == WM_ENTERSIZEMOVE || m == WM_EXITSIZEMOVE) { atomic_store(&g_pulled, m == WM_ENTERSIZEMOVE); bl_wake(); }
     if (m == WM_TIMER && a == WAKE_TIMER) { KillTimer(w, WAKE_TIMER); bl_wake(); return 0; }
     return DefSubclassProc(w, m, a, b);
@@ -700,6 +701,7 @@ int32_t bl_setup(uint64_t host) {
     g_window = ui_win_hwnd_for_host(host);
     if (!g_window) return 0;
     SetWindowSubclass(g_window, beside, 1, 0);
+    SetTimer(g_window, REST_TIMER, REST_AFTER, NULL);
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarButtonCreated");
     // The title bar and taskbar's hover both need an icon. Use the program's own resource rather than rely on the loose
     // icon.ico beside a packaged copy, which a directly-run build does not have.

@@ -27,7 +27,7 @@ Está tudo na página da [última versão](https://github.com/iIlusion/bloodify/
 | --- | --- | --- |
 | **Windows** | `…-windows-x86_64-setup.exe`, ou o `.zip` | Windows 11, processador com AVX2 |
 | **Mac** | `…-arm64.dmg`, ou o `.zip` | Apple silicon (M1 ou mais novo), macOS 15 |
-| **Linux** | `…-linux-x86_64.tar.gz` | x86-64, uma distribuição tão nova quanto o Ubuntu 24.04, Wayland ou X11, Vulkan, PipeWire |
+| **Linux** | `…-linux-x86_64.tar.xz` | x86-64, uma distribuição tão nova quanto o Ubuntu 24.04, Wayland ou X11, Vulkan, PipeWire |
 
 Nenhum deles é assinado com um certificado pago, então o Windows e o macOS avisam na primeira vez:
 
@@ -125,7 +125,7 @@ Todos precisam do [Blood](https://blood-lang.org) 0.0.26. O GitHub compila e tes
 **Windows:** `clang` e `lld-link` do LLVM, e as ferramentas de C++ do Visual Studio.
 
     powershell -ExecutionPolicy Bypass -File app\bloodify\build.ps1      # cria out\Bloodify\Bloodify.exe
-    powershell -ExecutionPolicy Bypass -File app\bloodify\release.ps1    # empacota um zip e um instalador; precisa do Inno Setup 6
+    powershell -ExecutionPolicy Bypass -File app\bloodify\release.ps1    # empacota um zip e um instalador; precisa do NSIS 3
 
 **Mac:** Xcode.
 
@@ -140,7 +140,7 @@ Todos precisam do [Blood](https://blood-lang.org) 0.0.26. O GitHub compila e tes
 
 ## Números
 
-No Windows, com um i7-12700H e uma RTX 3060: cerca de 1 % de um núcleo tocando, 5 % com o visualizer em 1904 × 1041, e 92 e 194 MB de memória. Boa parte disso é do driver de vídeo: uma janela vazia já ocupa uns 45 MB com uma placa NVIDIA. Dez segundos depois de minimizar a janela, o Windows recebe de volta a memória que só a janela usa. O app ocupa 6 MB no disco, e o desinstalador mais 4. As medidas do Mac estão no [README em inglês](README.md#numbers).
+No Windows, com um i7-12700H e uma RTX 3060: cerca de 1 % de um núcleo tocando, 5 % com o visualizer em 1904 × 1041, e 92 e 194 MB de memória logo ao abrir. Nove décimos disso sobram do arranque, e metade é do driver de vídeo. Dez segundos depois de abrir, e depois de você ir para outra janela, o Windows recebe de volta o que o Bloodify e o Soloist não usam. O app ocupa 5,6 MB no disco. As medidas do Mac estão no [README em inglês](README.md#numbers).
 
 ## Quem fez
 

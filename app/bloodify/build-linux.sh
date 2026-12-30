@@ -33,6 +33,8 @@ echo "Building NOTICES.txt..."
 
 # Few systems have wgpu-native: the program looks for it beside itself first.
 cp -L "$(ldd "$new/bloodify" | awk '/libwgpu_native/ {print $3}')" "$new/"
+# A sixth of it are names that only a debugger reads.
+strip --strip-unneeded "$new/libwgpu_native.so"
 patchelf --set-rpath '$ORIGIN:/usr/local/lib' "$new/bloodify"
 
 cp app/bloodify/linux/bloodify.png app/bloodify/linux/bloodify.desktop "$new/"

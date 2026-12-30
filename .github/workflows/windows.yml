@@ -29,11 +29,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $inno = "$env:RUNNER_TEMP\innosetup.exe"
-          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe -OutFile $inno -MaximumRetryCount 3 -RetryIntervalSec 5
-          if ((Get-FileHash $inno -Algorithm SHA256).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') { throw 'Inno Setup is not what it was' }
-          Start-Process -Wait $inno -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/PORTABLE=1', "/DIR=$env:RUNNER_TEMP\inno"
-          $env:ISCC = "$env:RUNNER_TEMP\inno\ISCC.exe"
+          $nsis = "$env:RUNNER_TEMP\nsis.zip"
+          Invoke-WebRequest https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip -OutFile $nsis -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash $nsis -Algorithm SHA256).Hash -ne 'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1') { throw 'NSIS is not what it was' }
+          Expand-Archive $nsis "$env:RUNNER_TEMP\nsis"
+          $env:MAKENSIS = "$env:RUNNER_TEMP\nsis\nsis-3.11\makensis.exe"
           powershell -NoProfile -ExecutionPolicy Bypass -File app\bloodify\release.ps1
           if ($LASTEXITCODE) { exit 1 }
           "name=$((Get-Item out\release\*.zip).BaseName)" >> $env:GITHUB_OUTPUT

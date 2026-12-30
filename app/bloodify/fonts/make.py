@@ -1,4 +1,5 @@
 import sys
+from fontTools import subset
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 def make(src,dst,name,track,**axes):
@@ -23,6 +24,10 @@ def make(src,dst,name,track,**axes):
     for r in list(f['name'].names):
         if r.nameID in (1,3,4,6,16,17,21,22,25): f['name'].removeNames(nameID=r.nameID)
     for i,s in ((1,name),(2,'Regular'),(3,name),(4,name),(6,name.replace(' ',''))): f['name'].setName(s,i,3,1,0x409)
+    # Every character stays, but not the other shapes that a program has to ask for: of those we only want digits of one width.
+    o=subset.Options(); o.layout_features=['ccmp','locl','mark','mkmk','kern','liga','clig','calt','rlig','frac','numr','dnom','tnum']
+    o.name_IDs=o.name_languages=['*']; o.glyph_names=False; o.notdef_outline=True; o.drop_tables+=['meta']
+    s=subset.Subsetter(o); s.populate(unicodes=f.getBestCmap()); s.subset(f)
     f.save(dst); print(dst)
 import os
 os.makedirs('fonts2',exist_ok=True)

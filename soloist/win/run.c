@@ -22,13 +22,22 @@ static wchar_t *wide(const char *p, int n) { // `n` -1: up to the 0
 }
 static void shut(HANDLE *h) { if (*h) CloseHandle(*h); *h = NULL; }
 
+static _Atomic(HANDLE) g_job;
 static HANDLE job(void) {
-    static HANDLE j;
-    if (!j && (j = CreateJobObjectW(NULL, NULL))) {
+    if (!g_job && (g_job = CreateJobObjectW(NULL, NULL))) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION l = {.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
-        SetInformationJobObject(j, JobObjectExtendedLimitInformation, &l, sizeof l);
+        SetInformationJobObject(g_job, JobObjectExtendedLimitInformation, &l, sizeof l);
     }
-    return j;
+    return g_job;
+}
+// Windows gets back the memory of all that run and what they started; what they use returns at once. Any thread may call it.
+void so_rest(void) {
+    struct { JOBOBJECT_BASIC_PROCESS_ID_LIST l; ULONG_PTR more[MOST]; } all;
+    if (!g_job || !QueryInformationJobObject(g_job, JobObjectBasicProcessIdList, &all, sizeof all, NULL)) return;
+    for (DWORD i = 0; i < all.l.NumberOfProcessIdsInList; i++) {
+        HANDLE h = OpenProcess(PROCESS_SET_QUOTA, FALSE, (DWORD)all.l.ProcessIdList[i]);
+        if (h) { SetProcessWorkingSetSize(h, (SIZE_T)-1, (SIZE_T)-1); CloseHandle(h); }
+    }
 }
 
 // One argument as every C program reads it back: in quotes, with the backslashes before a quote doubled.

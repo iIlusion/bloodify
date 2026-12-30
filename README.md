@@ -27,7 +27,7 @@ Everything is on the page of the [latest release](https://github.com/iIlusion/bl
 | --- | --- | --- |
 | **Windows** | `…-windows-x86_64-setup.exe`, or the `.zip` | Windows 11, a processor with AVX2 |
 | **Mac** | `…-arm64.dmg`, or the `.zip` | Apple silicon (M1 or later), macOS 15 |
-| **Linux** | `…-linux-x86_64.tar.gz` | x86-64, a distribution as new as Ubuntu 24.04, Wayland or X11, Vulkan, PipeWire |
+| **Linux** | `…-linux-x86_64.tar.xz` | x86-64, a distribution as new as Ubuntu 24.04, Wayland or X11, Vulkan, PipeWire |
 
 None of them is signed with a paid certificate, so Windows and macOS warn at the first start:
 
@@ -125,7 +125,7 @@ All need [Blood](https://blood-lang.org) 0.0.26. GitHub builds and tests every c
 **Windows:** LLVM's `clang` and `lld-link`, and the C++ build tools of Visual Studio.
 
     powershell -ExecutionPolicy Bypass -File app\bloodify\build.ps1      # makes out\Bloodify\Bloodify.exe
-    powershell -ExecutionPolicy Bypass -File app\bloodify\release.ps1    # packs a zip and an installer; needs Inno Setup 6
+    powershell -ExecutionPolicy Bypass -File app\bloodify\release.ps1    # packs a zip and an installer; needs NSIS 3
 
 **Mac:** Xcode.
 
@@ -154,7 +154,7 @@ Measured on a MacBook Air with an M4 and macOS 27, in a real window that lay hid
 
 The visualizer needs more of everything; how much depends on the visual and the size of the window.
 
-On Windows, with an i7-12700H and an RTX 3060: about 1 % of one core while playing, 5 % with the visualizer at 1904 × 1041, and 92 and 194 MB of memory. Most of that is the graphics driver's: an empty window takes about 45 MB with an NVIDIA card. Ten seconds after the window is minimized Windows gets back what only a window needs. The app takes 6 MB on the disk, and the uninstaller 4 more.
+On Windows, with an i7-12700H and an RTX 3060: about 1 % of one core while playing, 5 % with the visualizer at 1904 × 1041, and 92 and 194 MB of memory right after the start. Nine tenths of that are left over from starting, and half is the graphics driver's. Ten seconds after the start, and after you go to another window, Windows gets back what Bloodify and Soloist don't use. The app takes 5.6 MB on the disk.
 
 ## Who made it
 
