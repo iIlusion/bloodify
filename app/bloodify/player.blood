@@ -134,8 +134,8 @@ pub linear struct Deck {
     priv began: u64
     priv base: u64
     priv heard_ticket: u64
-    /// The next song's first frame, once it is written.
-    priv follows: Option<(u64, u64)>
+    /// The next song's first frame, once it is written, its ticket, and the address of the song that is heard until then.
+    priv follows: Option<(u64, u64, str)>
     priv playing: bool
     priv started: bool
     priv since: u64
@@ -269,13 +269,7 @@ pub fn Deck.take(mut d: Deck, move m: ToPlayer, ring: std.sync.Mutex<Ring>, erra
                 d.want = .None
                 d.begin(w, [song], ring, told)
             } else {
-                d.parked.push(Parked { uri, song })
-                while d.parked.len() > PARKED_MOST {
-                    let keep = if d.next is .Some((_, u)) { u.clone() } else { "" }
-                    let i = if d.parked[0].uri == keep { 1u64 } else { 0 }
-                    let p = (try d.parked.remove(i)).ok() ?? break
-                    p.song.close()
-                }
+                d.park(uri, move song)
             }
         }
         .NotOpened { uri, why, passing, refused } => {
@@ -353,7 +347,23 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
             if d.opening > 0 { d.opening = std.sys.Clock.now() }
             if d.started && d.speaker is .Some(s) { s.resume() }
         }
-        .Seek(ms) => d.seek(ms, ring)
+        .Seek(ms) => if d.follows.clone() is .Some((_, ticket, uri)) && d.want is .None {
+            // The next song is written ahead already, but the one that is heard is meant: that is opened anew, and the next waits again.
+            let next = ""
+            let taken = std.mem.replace(mut d.reel, .None)
+            if move taken is .Some(r) {
+                next = r.uri.clone()
+                if next == uri { d.put_reel(move r) } else {
+                    let Reel { song, file, .. } = move r
+                    if move file is .Some(f) { sound.File.close(move f) }
+                    if (try song.pop()).ok() is .Some(x) { d.park(next, move x) }
+                }
+            }
+            // Should another one have been chosen to follow meanwhile, it is that.
+            let after = d.next.clone() ?? (ticket, next)
+            d.obey(.Play { ticket: d.heard_ticket, uri, from_ms: ms, paused: !d.playing }, ring, errands, told)
+            if !after.1.is_empty() { d.obey(.Ready { ticket: after.0, uri: after.1 }, ring, errands, told) }
+        } else { d.seek(ms, ring) }
         .Volume(x) => {
             d.volume = x.to_f64()
             if d.speaker is .Some(s) { s.volume(d.volume) }
@@ -368,6 +378,17 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
             // An answer that never came is not waited for: the next time it is asked for anew.
             d.asked = []
         }
+    }
+}
+
+/// Keeps a song open for later, and closes what is too many.
+priv fn Deck.park(mut d: Deck, uri: str, move song: librespot.Song) needs { DeckWorld } {
+    d.parked.push(Parked { uri: uri.clone(), song })
+    while d.parked.len() > PARKED_MOST {
+        let keep = if d.next is .Some((_, u)) { u.clone() } else { "" }
+        let i = if d.parked[0].uri == keep { 1u64 } else { 0 }
+        let p = (try d.parked.remove(i)).ok() ?? break
+        p.song.close()
     }
 }
 
@@ -421,7 +442,6 @@ priv fn Deck.seek(mut d: Deck, ms: u64, ring: std.sync.Mutex<Ring>) needs { Deck
     let taken = std.mem.replace(mut d.reel, .None)
     if move taken is .Some(r) {
         d.hush(ring)
-        // A song that is written ahead already is the one that is not heard yet; the person means the other, which is gone.
         let frame = ms * 441 / 10
         if r.song.len() > 0 {
             let at = r.song[0].byte_at(ms)
@@ -585,11 +605,14 @@ priv fn Deck.follow(mut d: Deck, move old: Reel, told: std.sync.Channel<Told>) -
                 .None
             } }
             if move made is .Some(r) {
+                let heard = old.uri.clone()
                 Reel.close(move old)
                 d.put_reel(move r)
                 d.tend_at = 0
-                d.follows = .Some((d.written, ticket))
+                d.follows = .Some((d.written, ticket, heard))
                 d.next = .None
+                // The song before may have been at its end already, with nothing behind it.
+                d.done = false
                 return true
             }
         }
@@ -655,7 +678,7 @@ pub fn Deck.turn(mut d: Deck, ring: std.sync.Mutex<Ring>, errands: std.sync.Chan
         d.playing = false
         let _ = told.try_send(if gone { .Unplugged } else { .Failed { ticket: d.heard_ticket, why: on_pc("The Mac has no speaker to play on (error $error)"), passing: true, refused: .No } })
     }
-    if d.follows is .Some((at, ticket)) && heard >= at {
+    if d.follows.clone() is .Some((at, ticket, _)) && heard >= at {
         d.follows = .None
         d.began = at
         d.base = 0

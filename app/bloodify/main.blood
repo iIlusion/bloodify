@@ -139,7 +139,8 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
 
         s.ended(d.state)
         // Nobody waits for the network when the person has said goodbye.
-        if !mode.quiet { MacWindow.leave() }
+        // Windows closes through its workers' normal joins so capture and speakers can clean up.
+        if !mode.quiet && !(std.os.target() is .Windows) { MacWindow.leave() }
         let _ = deck.try_send(.Quit)
         let _ = library.try_send(.Quit)
         let _ = screen.try_send(.Quit)
@@ -153,6 +154,7 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
         let _ = t4.join()
         let _ = t7.join()
         let _ = t5.join()
+        if !mode.quiet && std.os.target() is .Windows { MacWindow.leave() }
     }
     out
 }
@@ -252,7 +254,7 @@ priv fn window_loop(
         let on_ = r.next(
             mut s,
             { s, mut sh =>
-                sh.window_with(ui.app.MAIN, "Bloodify", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(mode.w, mode.h), min: .Some(ui.app.Size.new(960.0, 620.0)), visible: !mode.window && !s.away }, capacity: 1024 })
+                sh.window_with(ui.app.MAIN, "Bloodify", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(mode.w, mode.h), min: .Some(ui.app.Size.new(960.0, 620.0)), visible: !mode.window && !s.away } })
                 if s.tray && s.to_tray { sh.on_close(.PutAway) }
                 sh.on_change { i => .Resized { w: i.w, h: i.h, focused: i.focused, scale: i.scale } }
                 if scripted { sh.every("script", std.time.millis(mode.beat.to_i64()), .Nothing) }

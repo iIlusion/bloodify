@@ -58,14 +58,14 @@ It needs Premium, takes some more memory, and Spotify may refuse single accounts
 
 - **Your library:** playlists and folders, Liked Songs, albums, artists and podcasts. Make, rename, reorder and delete playlists; add and remove songs; drag and drop; undo
 - **Home as Spotify makes it:** its shelves, in its order, with Made for you and More like
-- **Search** from every page, and find in a list; sort a list by its column titles
-- **The music goes on:** when a list is over, songs like it follow, as Spotify chooses them. Songs are recommended under your playlists, and smart shuffle mixes such songs in: press Shuffle twice
+- **Search** from every page, with results as you type, narrowed to songs, artists, albums, playlists or podcasts; find in a list; sort a list by its column titles
+- **The music goes on:** when a list is over, songs like it follow, as Spotify chooses them. Songs are recommended under your playlists, and smart shuffle mixes such songs in: press the player's Shuffle twice. A playlist or album can also be set to play shuffled always
 - **Jam:** the button with the two people starts one and copies its link, or joins somebody else's by theirs. The queue says who has added what. It needs Soloist
 - **A queue** you can reorder, shuffle, repeat, song radio
 - **Lyrics** that follow the song, when Spotify has them; click a line to go there
 - **A ten-band equalizer** with presets
 - **Five visuals** that follow the music, and your own: each is one small text file. They contain fast, flashing light
-- **Media keys**, and the panel of your system that shows what plays
+- **Media keys**, and the panel of your system that shows what plays; on Windows, buttons over the taskbar's preview too
 
 It does not control or play on other devices, and it has no offline downloads. Songs you heard are kept on the disk as Spotify sent them, at most 500 MB, but playing them still needs a connection.
 
@@ -148,8 +148,8 @@ Measured on a MacBook Air with an M4 and macOS 27, in a real window that lay hid
 | Processor while playing, without the visualizer | about 1 % of one core |
 | Scrolling 10,000 songs at 120 pictures a second | about a third of one core |
 | Sorting 10,000 songs | under 5 ms |
-| Memory, window of 1662 × 961 on a screen with one pixel to a point | 83 to 93 MB with up to 800 songs seen |
-| Memory on a Retina screen, window of 1470 × 860 | about 175 MB |
+| Memory, window of 1662 × 961 on a screen with one pixel to a point | 50 to 60 MB |
+| Memory on a Retina screen, window of 1430 × 860 | about 75 MB |
 | Size of the app | 7 MB |
 
 The visualizer needs more of everything; how much depends on the visual and the size of the window.

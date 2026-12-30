@@ -275,7 +275,7 @@ priv fn Solo.heard_of(mut p: Solo, n: soloist.Now, told: std.sync.Channel<Told>)
 }
 
 /// So long a song that is passed over may take to go. One that is still there then lies in the queue twice.
-priv const PASSING: u64 = 500_000_000
+priv const PASSING: u64 = 1_500_000_000
 
 /// Whether the song that has just ended has begun once more, because it lay in Soloist's queue too: it was handed over, and
 /// then somebody pressed Next. Or it repeats.
@@ -285,15 +285,16 @@ priv fn Solo.is_again(p: Solo, n: soloist.Now) -> bool {
 }
 
 /// What lies in Soloist's queue before ours, `queued`. Spotify keeps that queue, also when Bloodify was closed meanwhile and
-/// knows nothing of it any more.
+/// knows nothing of it any more. A short queue without ours tells nothing: ours may be in it under another address. Of a
+/// long one Soloist tells only the first ten.
 fn ahead(queued: str, line: Vec<soloist.Entry>) -> Vec<str> {
     let all: Vec<str> = []
     if queued.is_empty() { return all }
     for e in line {
-        if e.uri == queued { break }
+        if e.uri == queued { return all }
         if e.queued { all.push(e.uri.clone()) }
     }
-    all
+    if all.len() >= 10 { all } else { [] }
 }
 
 /// Whether `uri`, which has begun, is to be passed over. One that nobody knows is ours: Spotify may put another edition in its

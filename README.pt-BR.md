@@ -58,14 +58,14 @@ Ele precisa de Premium, usa um pouco mais de memória, e o Spotify também pode 
 
 - **Sua biblioteca:** playlists e pastas, Músicas Curtidas, álbuns, artistas e podcasts. Crie, renomeie, reordene e apague playlists; adicione e remova músicas; arraste e solte; desfaça
 - **Página inicial como a do Spotify:** as mesmas prateleiras, na mesma ordem, com Feito para você e Mais como
-- **Busca** em todas as páginas, e dentro de uma lista; ordene uma lista pelos títulos das colunas
-- **A música continua:** quando a lista acaba, tocam músicas parecidas, escolhidas pelo Spotify. Aparecem músicas recomendadas embaixo das suas playlists, e o aleatório inteligente mistura músicas assim: aperte Shuffle duas vezes
+- **Busca** em todas as páginas, com resultados enquanto você digita e filtro por músicas, artistas, álbuns, playlists ou podcasts; busca dentro de uma lista; ordene uma lista pelos títulos das colunas
+- **A música continua:** quando a lista acaba, tocam músicas parecidas, escolhidas pelo Spotify. Aparecem músicas recomendadas embaixo das suas playlists, e o aleatório inteligente mistura músicas assim: aperte duas vezes o Shuffle do player. Uma playlist ou álbum também pode ficar sempre no aleatório
 - **Jam:** o botão com as duas pessoas começa uma e copia o link, ou entra na de outra pessoa pelo link dela. A fila mostra quem adicionou o quê. Precisa do Soloist
 - **Fila** que você reordena, aleatório, repetir, rádio da música
 - **Letra** que acompanha a música, quando o Spotify tem; clique numa linha para ir até ela
 - **Equalizador de dez bandas** com predefinições
 - **Cinco visualizers** que seguem a música, e os seus próprios: cada um é um pequeno arquivo de texto. Eles têm luzes rápidas e piscantes
-- **Teclas de mídia**, e o painel do sistema que mostra o que está tocando
+- **Teclas de mídia**, e o painel do sistema que mostra o que está tocando; no Windows, também botões na prévia da barra de tarefas
 
 Ele não controla outros dispositivos nem toca neles, e não tem download para ouvir offline. As músicas que você ouviu ficam no disco do jeito que o Spotify mandou, no máximo 500 MB, mas tocá-las ainda precisa de conexão.
 

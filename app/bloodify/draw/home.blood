@@ -104,7 +104,15 @@ fn draw_asked(mut v: ui.View<Msg>, s: State) {
 }
 
 fn draw_search_head(mut v: ui.View<Msg>, s: State) {
-    if s.found.trouble.is_empty() { return }
+    if s.found.trouble.is_empty() {
+        if s.found.songs.is_empty() && s.found.shelves.is_empty() { return }
+        v.row("kinds", ui.Box { h: .Fill, gap: 8.0, align: .Start, pad: ui.Insets { left: 32.0, top: TOP_H + 8.0, right: 32.0, bottom: 0.0 }, style: v.style(ui.Style { clip_children: true }) }) { v =>
+            chip(mut v, "all", "All", s.find_only.is_empty(), .FindOnly(""))
+            if !s.found.songs.is_empty() { chip(mut v, "songs", "Songs", s.find_only == "Songs", .FindOnly("Songs")) }
+            for x in s.found.shelves { chip(mut v, x.name, x.name, s.find_only == x.name, .FindOnly(x.name.clone())) }
+        }
+        return
+    }
     v.col("h", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v => nothing(mut v, s.way(), "none", "magnifyingglass", s.found.trouble) { _v => {} } }
 }
 
