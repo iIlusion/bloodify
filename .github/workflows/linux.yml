@@ -26,7 +26,7 @@ jobs:
       - name: Libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-19 patchelf pkg-config ffmpeg libcurl4-openssl-dev libpipewire-0.3-dev libsecret-1-dev libglib2.0-dev \
+          sudo apt-get install -y clang-19 lld-19 patchelf pkg-config ffmpeg libcurl4-openssl-dev libpipewire-0.3-dev libsecret-1-dev libglib2.0-dev \
             libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers
       - name: Blood 0.0.26 and wgpu-native 29
         run: |

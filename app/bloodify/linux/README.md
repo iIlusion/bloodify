@@ -24,10 +24,10 @@ yay -S wgpu-native
 Ubuntu 24.04:
 
 ```
-sudo apt install clang-19 patchelf pkg-config libcurl4-openssl-dev libpipewire-0.3-dev libsecret-1-dev libglib2.0-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers zenity wl-clipboard
+sudo apt install clang-19 lld-19 patchelf pkg-config libcurl4-openssl-dev libpipewire-0.3-dev libsecret-1-dev libglib2.0-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers zenity wl-clipboard
 ```
 
-Clang has to be 19 or later, so say `export BLOOD_REAL_CC=clang-19` before you build. There wgpu-native comes from [its releases](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1): unpack `wgpu-linux-x86_64-release.zip` into `/usr/local` and run `sudo ldconfig`.
+Clang has to be 19 or later, and `lld` of the same version, so say `export BLOOD_REAL_CC=clang-19` before you build. There wgpu-native comes from [its releases](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1): unpack `wgpu-linux-x86_64-release.zip` into `/usr/local` and run `sudo ldconfig`.
 
 ## Build
 
