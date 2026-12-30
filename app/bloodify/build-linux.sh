@@ -16,8 +16,8 @@ trap cleanup EXIT
 rm -rf "$new" "$old"
 mkdir -p "$new/fonts"
 
-echo "Building bloodify.main (release)..."
-blood build --release bloodify.main -o "$new/bloodify"
+echo "Building bloodify.programs.main (release)..."
+blood build --release bloodify.programs.main -o "$new/bloodify"
 
 echo "Copying fonts..."
 cp app/bloodify/fonts/*.ttf app/bloodify/fonts/*.txt "$new/fonts/"

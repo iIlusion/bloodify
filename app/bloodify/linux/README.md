@@ -31,7 +31,7 @@ Clang has to be 19 or later, so say `export BLOOD_REAL_CC=clang-19` before you b
 
 ## Build
 
-With Blood 0.0.23:
+With Blood 0.0.26:
 
 ```
 source env-linux.sh

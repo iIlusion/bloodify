@@ -1,11 +1,11 @@
 # Builds out\Bloodify: the program, its fonts, its icon and the licences of what is built in. Run it from anywhere:
 #   powershell -ExecutionPolicy Bypass -File app\bloodify\build.ps1
-# It needs Blood 0.0.23 and LLVM's clang and lld-link, on the PATH or in %LOCALAPPDATA%\Programs, and the C++ build tools of Visual Studio.
+# It needs Blood 0.0.26 and LLVM's clang and lld-link, on the PATH or in %LOCALAPPDATA%\Programs, and the C++ build tools of Visual Studio.
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\..\.."
 $llvm = "$env:LOCALAPPDATA\Programs\llvm-19"
 if (-not (Test-Path "$llvm\bin\clang.exe")) { $llvm = Split-Path (Split-Path (Get-Command clang.exe).Source) }
-$env:PATH = "$env:LOCALAPPDATA\Programs\Blood-0.0.23\bin;$env:PATH"
+$env:PATH = "$env:LOCALAPPDATA\Programs\Blood-0.0.26\bin;$env:PATH"
 
 # Windows SDKs older than 10.0.20348 have a fault in d3d12.h (see win\sdk\d3d12.h). Blood lets no other folder stand before
 # the SDK's than the compiler's own, so a copy of the compiler gets the right one, with a cache of its own.
@@ -24,7 +24,7 @@ if ($LASTEXITCODE) { exit 1 }
 $new = 'out\.Bloodify'; $app = 'out\Bloodify'
 if (Test-Path $new) { Remove-Item -Recurse -Force $new }
 New-Item -ItemType Directory -Force "$new\fonts" | Out-Null
-blood build --release bloodify.main -o "$new\Bloodify.exe"
+blood build --release bloodify.programs.main -o "$new\Bloodify.exe"
 if ($LASTEXITCODE) { exit 1 }
 
 # A program with a window and no console: that is one number in its head (2 instead of 3).

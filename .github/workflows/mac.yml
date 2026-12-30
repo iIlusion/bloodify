@@ -20,11 +20,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - name: Blood 0.0.23
+      - name: Blood 0.0.26
         run: |
-          file=blood-0.0.23-macos-arm64.tar.gz
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" "https://github.com/anomalyco/blood/releases/download/v0.0.23/$file"
-          echo "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355  $RUNNER_TEMP/$file" | shasum -a 256 -c -
+          file=blood-0.0.26-macos-arm64.tar.gz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" "https://github.com/anomalyco/blood/releases/download/v0.0.26/$file"
+          echo "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028  $RUNNER_TEMP/$file" | shasum -a 256 -c -
           mkdir -p "$HOME/.blood/bin"
           tar -xzf "$RUNNER_TEMP/$file" -C "$HOME/.blood/bin"
           source env.sh

@@ -29,7 +29,7 @@ pub struct Mode {
 }
 
 /// Where the system keeps such things: what the app remembers, and what may go at any time.
-priv fn usual_dirs() -> (str, str) needs { std.sys.Env } {
+pub fn usual_dirs() -> (str, str) needs { std.sys.Env } {
     if std.os.target() is .Windows {
         let home = std.sys.Env.var("LOCALAPPDATA") ?? "."
         return ("$home/Bloodify", "$home/Bloodify/cache")
@@ -254,7 +254,7 @@ priv fn window_loop(
         let on_ = r.next(
             mut s,
             { s, mut sh =>
-                sh.window_with(ui.app.MAIN, "Bloodify", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(mode.w, mode.h), min: .Some(ui.app.Size.new(960.0, 620.0)), visible: !mode.window && !s.away } })
+                sh.window_with(ui.app.MAIN, "Bloodify", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size.new(mode.w, mode.h), min: .Some(ui.Size.new(960.0, 620.0)), visible: !mode.window && !s.away } })
                 if s.tray && s.to_tray { sh.on_close(.PutAway) }
                 sh.on_change { i => .Resized { w: i.w, h: i.h, focused: i.focused, scale: i.scale } }
                 if scripted { sh.every("script", std.time.millis(mode.beat.to_i64()), .Nothing) }
@@ -657,11 +657,3 @@ pub fn pretend_on(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<New
 
 /// Songs that were heard stay on the disk, as Spotify sends them, until they are more than this.
 pub const KEEP_SONGS: u64 = 500_000_000
-
-pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Vault.Mac("Bloodify", false), soloist.Mac, ui.WindowHost, ui.MacUnsafeHost, MacAny, Trail, MacWindow, visuals.metal.Mtl, visuals.d3d.Gpu, visuals.linux.Gpu } {
-        if MacWindow.alone() == 0 { return 0 }
-        let songs = "${usual_dirs().1}/songs"
-        provide { librespot.Disk.Mac(songs, KEEP_SONGS) } { run_app(Mode {}, { _ms, _s => true }) }
-    }
-}

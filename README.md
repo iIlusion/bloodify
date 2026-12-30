@@ -120,7 +120,7 @@ On the Mac, ⌘ stands for Ctrl, and full screen is ⌃ ⌘ F.
 
 ## Build it
 
-All need [Blood](https://blood-lang.org) 0.0.23. GitHub builds and tests every change; [the workflows](.github/workflows) show each step.
+All need [Blood](https://blood-lang.org) 0.0.26. GitHub builds and tests every change; [the workflows](.github/workflows) show each step.
 
 **Windows:** LLVM's `clang` and `lld-link`, and the C++ build tools of Visual Studio.
 

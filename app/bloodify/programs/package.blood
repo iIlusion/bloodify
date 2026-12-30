@@ -1,0 +1,16 @@
+/// `bloodify.programs`: what is started, the app itself first. Only a package that no other one uses may have the whole machine.
+Package {
+    name: "bloodify.programs"
+    entry: "bloodify.programs.main"
+    deps: [
+        Dep { name: "bloodify", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "librespot", allow_ffi: true }
+        Dep { name: "soloist", allow_ffi: true }
+        Dep { name: "sound", allow_ffi: true }
+        Dep { name: "visuals.metal", allow_ffi: true }
+        Dep { name: "visuals.d3d", allow_ffi: true }
+        Dep { name: "visuals.linux", allow_ffi: true }
+    ]
+}

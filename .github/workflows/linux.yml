@@ -28,13 +28,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-19 patchelf pkg-config ffmpeg libcurl4-openssl-dev libpipewire-0.3-dev libsecret-1-dev libglib2.0-dev \
             libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers
-      - name: Blood 0.0.23 and wgpu-native 29
+      - name: Blood 0.0.26 and wgpu-native 29
         run: |
           get() { curl -fsSL --retry 3 -o "$RUNNER_TEMP/$2" "$1/$2" && echo "$3  $RUNNER_TEMP/$2" | sha256sum -c -; }
-          get https://github.com/anomalyco/blood/releases/download/v0.0.23 blood-0.0.23-linux-x86_64.tar.gz 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+          get https://github.com/anomalyco/blood/releases/download/v0.0.26 blood-0.0.26-linux-x86_64.tar.gz 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
           get https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1 wgpu-linux-x86_64-release.zip 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
           mkdir -p "$HOME/.blood/bin"
-          tar -xzf "$RUNNER_TEMP/blood-0.0.23-linux-x86_64.tar.gz" -C "$HOME/.blood/bin"
+          tar -xzf "$RUNNER_TEMP/blood-0.0.26-linux-x86_64.tar.gz" -C "$HOME/.blood/bin"
           sudo unzip -qo "$RUNNER_TEMP/wgpu-linux-x86_64-release.zip" -d /usr/local
           sudo ldconfig
           source env-linux.sh

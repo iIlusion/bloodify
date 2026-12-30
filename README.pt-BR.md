@@ -120,7 +120,7 @@ No Mac, ⌘ fica no lugar de Ctrl, e a tela cheia é ⌃ ⌘ F.
 
 ## Compilar
 
-Todos precisam do [Blood](https://blood-lang.org) 0.0.23. O GitHub compila e testa cada mudança; [os workflows](.github/workflows) mostram cada passo.
+Todos precisam do [Blood](https://blood-lang.org) 0.0.26. O GitHub compila e testa cada mudança; [os workflows](.github/workflows) mostram cada passo.
 
 **Windows:** `clang` e `lld-link` do LLVM, e as ferramentas de C++ do Visual Studio.
 

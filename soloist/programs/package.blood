@@ -1,0 +1,11 @@
+/// `soloist.programs`: the scenes against the pretended Soloist. Only a package that no other one uses may have the whole machine.
+Package {
+    name: "soloist.programs"
+    entry: "soloist.programs.fake.main"
+    deps: [
+        Dep { name: "soloist", allow_ffi: true }
+        Dep { name: "librespot", allow_ffi: true }
+    ]
+    // Its stand-in for the web answers in the place of a part that is C.
+    ffi: Ffi { symbols: ["sf_*"] }
+}

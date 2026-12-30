@@ -30,9 +30,9 @@ A change shows at once and is sent after. If Spotify refuses it, it is taken bac
 
 ## Tests
 
-    blood test app/bloodify                              the model, the player to the frame, clicks and keys
-    blood run bloodify.shots.main -- OUT                 pictures of every screen, without a window
-    blood build bloodify.real.main -o out/real            the app in a real window behind the desktop, with real clicks and keys
-    blood run bloodify.fake.main -- HOME SCENE MS [PNG]  the whole app without a window or a sound
+    blood test app/bloodify                                       the model, the player to the frame, clicks and keys
+    blood run bloodify.programs.shots.main -- OUT                 pictures of every screen, without a window
+    blood build bloodify.real.main -o out/real                    the app in a real window behind the desktop, with real clicks and keys
+    blood run bloodify.programs.fake.main -- HOME SCENE MS [PNG]  the whole app without a window or a sound
 
-The last one has a made-up library, or talks to the pretended Spotify of `librespot/fake` (see `pretend/fake.blood`).
+The last one has a made-up library, or talks to the pretended Spotify of `librespot/fake` (see `programs/fake.blood`).

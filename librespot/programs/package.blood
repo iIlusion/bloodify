@@ -1,0 +1,6 @@
+/// `librespot.programs`: what is started. Only a package that no other one uses may have the whole machine.
+Package {
+    name: "librespot.programs"
+    entry: "librespot.programs.main"
+    deps: [Dep { name: "librespot", allow_ffi: true }]
+}
