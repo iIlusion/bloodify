@@ -601,8 +601,9 @@ static DWORD g_copies;
 
 #define WAKE_TIMER 0xB100D
 #define REST_TIMER 0xB1010
-// So long after the start, and after the person went to another window or put this one away, Windows gets back the memory of
-// ours and Soloist's that nobody touches: nine tenths are left over from the start. What is in use returns within a moment.
+// So long after the start, after music begins, and after the person went to another window or put this one away, Windows gets
+// back the memory of ours and Soloist's that nobody touches: nine tenths are left over from starting. What is in use returns
+// within a moment.
 #define REST_AFTER 10000
 void so_rest(void);
 // ---- Spotify's links, `spotify:..`: Windows starts us with one once the person has chosen us for them
@@ -768,8 +769,9 @@ void bl_line(int32_t what, double at, double total, double wake, double zoom, co
     if (wake > 0) SetTimer(g_window, WAKE_TIMER, (UINT)wake, NULL); else KillTimer(g_window, WAKE_TIMER);
 }
 double bl_pointer_up(void) { return -1; }
-// Windows keeps a program that makes sound awake by itself, and there is no second Bloodify inside another program.
-void bl_busy(int32_t on) { (void)on; }
+// Windows keeps a program that makes sound awake by itself. But Soloist starts with the first song, and has leftovers too.
+void bl_busy(int32_t on) { if (on && g_window) SetTimer(g_window, REST_TIMER, REST_AFTER, NULL); }
+// There is no second Bloodify inside another program.
 void bl_playing(void) {}
 
 static void copy(const wchar_t *w) {

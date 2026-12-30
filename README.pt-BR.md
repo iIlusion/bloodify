@@ -140,7 +140,7 @@ Todos precisam do [Blood](https://blood-lang.org) 0.0.26. O GitHub compila e tes
 
 ## Números
 
-No Windows, com um i7-12700H e uma RTX 3060: cerca de 1 % de um núcleo tocando, 5 % com o visualizer em 1904 × 1041, e 92 e 194 MB de memória logo ao abrir. Nove décimos disso sobram do arranque, e metade é do driver de vídeo. Dez segundos depois de abrir, e depois de você ir para outra janela, o Windows recebe de volta o que o Bloodify e o Soloist não usam. O app ocupa 5,6 MB no disco. As medidas do Mac estão no [README em inglês](README.md#numbers).
+No Windows, com um i7-12700H e uma RTX 3060: cerca de 1 % de um núcleo tocando, 5 % com o visualizer em 1904 × 1041, e 92 e 194 MB de memória logo ao abrir. Nove décimos disso sobram do arranque, e metade é do driver de vídeo. Dez segundos depois de abrir, de a música começar e de você ir para outra janela, o Windows recebe de volta o que o Bloodify e o Soloist não usam. O app ocupa 5,6 MB no disco. As medidas do Mac estão no [README em inglês](README.md#numbers).
 
 ## Quem fez
 

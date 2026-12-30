@@ -154,7 +154,7 @@ Measured on a MacBook Air with an M4 and macOS 27, in a real window that lay hid
 
 The visualizer needs more of everything; how much depends on the visual and the size of the window.
 
-On Windows, with an i7-12700H and an RTX 3060: about 1 % of one core while playing, 5 % with the visualizer at 1904 × 1041, and 92 and 194 MB of memory right after the start. Nine tenths of that are left over from starting, and half is the graphics driver's. Ten seconds after the start, and after you go to another window, Windows gets back what Bloodify and Soloist don't use. The app takes 5.6 MB on the disk.
+On Windows, with an i7-12700H and an RTX 3060: about 1 % of one core while playing, 5 % with the visualizer at 1904 × 1041, and 92 and 194 MB of memory right after the start. Nine tenths of that are left over from starting, and half is the graphics driver's. Ten seconds after the start, after music begins, and after you go to another window, Windows gets back what Bloodify and Soloist don't use. The app takes 5.6 MB on the disk.
 
 ## Who made it
 
