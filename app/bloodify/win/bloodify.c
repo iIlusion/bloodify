@@ -23,7 +23,7 @@
 #include <wctype.h>
 
 // The same as in `build.sh`; `release.sh` makes sure of it.
-#define VERSION "0.3.1"
+#define VERSION "0.3.2"
 
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 float blood_ui_ui_scale(uint64_t host);
@@ -600,6 +600,10 @@ static void take_place(void) {
 static DWORD g_copies;
 
 #define WAKE_TIMER 0xB100D
+#define REST_TIMER 0xB1010
+// So long after the window was put away Windows gets back the memory that only a window needs. What the music touches returns
+// at once, the rest as the window does.
+#define REST_AFTER 10000
 // ---- Spotify's links, `spotify:..`: Windows starts us with one once the person has chosen us for them
 
 #define LINK_MOST 2000
@@ -676,12 +680,19 @@ static LRESULT CALLBACK beside(HWND w, UINT m, WPARAM a, LPARAM b, UINT_PTR id, 
         g_thumb_window = NULL;
         ReleaseSRWLockExclusive(&g_thumb_lock);
     }
-    if (m == WM_DESTROY) { bl_quitting(); KillTimer(w, WAKE_TIMER); atomic_store(&g_host, 0); keep_place(); g_window = NULL; }
+    if (m == WM_DESTROY) { bl_quitting(); KillTimer(w, WAKE_TIMER); KillTimer(w, REST_TIMER); atomic_store(&g_host, 0); keep_place(); g_window = NULL; }
     if (m == WM_SIZE && atomic_exchange(&g_visible, a != SIZE_MINIMIZED) != (a != SIZE_MINIMIZED)) bl_wake();
-    if (m == WM_SIZE && a != SIZE_MINIMIZED) vd_fit();
+    if (m == WM_SIZE && a != SIZE_MINIMIZED) { KillTimer(w, REST_TIMER); vd_fit(); }
+    if (m == WM_SIZE && a == SIZE_MINIMIZED) SetTimer(w, REST_TIMER, REST_AFTER, NULL);
+    if (m == WM_TIMER && a == REST_TIMER) { KillTimer(w, REST_TIMER); SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); return 0; }
     if (m == WM_ENTERSIZEMOVE || m == WM_EXITSIZEMOVE) { atomic_store(&g_pulled, m == WM_ENTERSIZEMOVE); bl_wake(); }
     if (m == WM_TIMER && a == WAKE_TIMER) { KillTimer(w, WAKE_TIMER); bl_wake(); return 0; }
     return DefSubclassProc(w, m, a, b);
+}
+
+// Text with coloured edges costs the toolkit 32 MB for a second sheet of letters. Before main: it asks as the window is made.
+__attribute__((constructor)) static void plain_letters(void) {
+    if (!GetEnvironmentVariableW(L"BLOOD_UI_CLEARTYPE", NULL, 0)) SetEnvironmentVariableW(L"BLOOD_UI_CLEARTYPE", L"0");
 }
 
 int32_t bl_setup(uint64_t host) {

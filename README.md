@@ -2,7 +2,7 @@
 
 **English** · [Português](README.pt-BR.md)
 
-A Spotify player with **Windows first**, and for Mac and Linux too. It plays your Spotify library and the songs on your computer, and turns into a full-window visualizer. The whole app is about 7 MB.
+A Spotify player with **Windows first**, and for Mac and Linux too. It plays your Spotify library and the songs on your computer, and turns into a full-window visualizer. The whole app is 6 to 7 MB.
 
 ## Why this fork
 
@@ -154,7 +154,7 @@ Measured on a MacBook Air with an M4 and macOS 27, in a real window that lay hid
 
 The visualizer needs more of everything; how much depends on the visual and the size of the window.
 
-On Windows, with an i7-12700H and an RTX 3060: about 1 % of one core while playing, 5 % with the visualizer at 1904 × 1041, and 92 and 194 MB of memory.
+On Windows, with an i7-12700H and an RTX 3060: about 1 % of one core while playing, 5 % with the visualizer at 1904 × 1041, and 92 and 194 MB of memory. Most of that is the graphics driver's: an empty window takes about 45 MB with an NVIDIA card. Ten seconds after the window is minimized Windows gets back what only a window needs. The app takes 6 MB on the disk, and the uninstaller 4 more.
 
 ## Who made it
 

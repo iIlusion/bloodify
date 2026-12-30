@@ -2,7 +2,7 @@
 
 [English](README.md) · **Português**
 
-Um player de Spotify com **foco no Windows**, que também roda no Mac e no Linux. Ele toca a sua biblioteca do Spotify e as músicas do seu computador, e vira um visualizer em tela cheia. O app inteiro tem uns 7 MB.
+Um player de Spotify com **foco no Windows**, que também roda no Mac e no Linux. Ele toca a sua biblioteca do Spotify e as músicas do seu computador, e vira um visualizer em tela cheia. O app inteiro tem de 6 a 7 MB.
 
 ## Por que este fork
 
@@ -140,7 +140,7 @@ Todos precisam do [Blood](https://blood-lang.org) 0.0.26. O GitHub compila e tes
 
 ## Números
 
-No Windows, com um i7-12700H e uma RTX 3060: cerca de 1 % de um núcleo tocando, 5 % com o visualizer em 1904 × 1041, e 92 e 194 MB de memória. As medidas do Mac estão no [README em inglês](README.md#numbers).
+No Windows, com um i7-12700H e uma RTX 3060: cerca de 1 % de um núcleo tocando, 5 % com o visualizer em 1904 × 1041, e 92 e 194 MB de memória. Boa parte disso é do driver de vídeo: uma janela vazia já ocupa uns 45 MB com uma placa NVIDIA. Dez segundos depois de minimizar a janela, o Windows recebe de volta a memória que só a janela usa. O app ocupa 6 MB no disco, e o desinstalador mais 4. As medidas do Mac estão no [README em inglês](README.md#numbers).
 
 ## Quem fez
 
