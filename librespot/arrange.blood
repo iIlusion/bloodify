@@ -153,50 +153,112 @@ pub fn Session.entries(mut s: Session) -> Vec<Entry> needs { World } fails { Err
     pieced_entries(mut s)?
 }
 
-priv fn library_page(mut s: Session, from: u64) -> std.json.Value needs { World } fails { Error } {
-    graph(mut s, "libraryV3", "{\"filters\":[],\"order\":null,\"textFilter\":null,\"features\":[\"LIKED_SONGS\",\"YOUR_EPISODES_V2\",\"PRERELEASES\",\"PRERELEASES_V2\",\"EVENTS\"],\"limit\":50,\"offset\":$from,\"flatten\":true,\"expandedFolders\":[],\"folderUri\":null,\"includeFoldersWhenFlattening\":true}", DOING_ENTRIES)?
+priv fn entry_variables(from: u64) -> str {
+    "{\"filters\":[],\"order\":null,\"textFilter\":null,\"features\":[\"LIKED_SONGS\",\"YOUR_EPISODES_V2\",\"PRERELEASES\",\"PRERELEASES_V2\",\"EVENTS\"],\"limit\":50,\"offset\":$from,\"flatten\":true,\"expandedFolders\":[],\"folderUri\":null,\"includeFoldersWhenFlattening\":true}"
+}
+
+priv fn library_page(mut s: Session, from: u64, h: u64 = 0, retry_at: u64 = 0) -> std.json.Value needs { World } fails { Error } {
+    graph(mut s, "libraryV3", entry_variables(from), DOING_ENTRIES, h, retry_at)?
+}
+
+pub fn Session.entries_ahead(mut s: Session, p: EntryPages) -> Reading needs { World } {
+    if p.fallback || s.config.route is .WebApi { return Reading {} }
+    Reading { h: graph_start(mut s, "libraryV3", entry_variables(p.turn * 50)) }
+}
+
+/// Read a library one page at a time. The window can hand the session back
+/// to the player between requests, and it already has the list of playlists.
+pub struct EntryPages {
+    priv turn: u64 = 0
+    priv fallback: bool = false
+    priv wave: SavedPages = SavedPages { kind: .Album }
+    priv pinned: Vec<Entry> = []
+    priv rest: Vec<Entry> = []
+}
+
+pub fn EntryPages.new() -> EntryPages { EntryPages {} }
+
+/// True when another request is needed.
+pub fn Session.entries_more(mut s: Session, mut p: EntryPages, known: Library, move reading: Reading = Reading {}) -> bool needs { World } fails { Error } {
+    if p.fallback || s.config.route is .WebApi { return p.from_lists(mut s, known)? }
+    try { return p.read_page(library_page(mut s, p.turn * 50, reading.h, reading.retry_at)?, false)? } catch { e => {
+        if !e.is_way_bound() { fail e }
+        Journal.note("another way: ${e.message()}")
+        // Don't mix a partial reply with the alternate source.
+        p = EntryPages { fallback: true }
+        true
+    } }
+}
+
+pub fn EntryPages.finish(move p: EntryPages) -> Vec<Entry> {
+    let EntryPages { pinned, rest, .. } = move p
+    if pinned.is_empty() { return rest }
+    pinned.reserve(rest.len())
+    for e in move rest { pinned.push(move e) }
+    pinned
+}
+
+fn EntryPages.read_page(mut p: EntryPages, v: std.json.Value, pins: bool) -> bool fails { Error } {
+    let list = "data/me/libraryV3"
+    let .Some(items) = dig(v, "$list/items") else {
+        fail .Garbled { doing: DOING_ENTRIES, why: "it holds no library (${text_at(v, "$list/__typename")})" }
+    }
+    if !items.is_array() || items.len() == 0 { return false }
+    for i in 0..items.len() {
+        let .Some(x) = items.at_view(i) else { continue }
+        let pinned = flag_at(x, "pinned")
+        if pins && !pinned { return false }
+        let uri = text_at(x, "item/_uri")
+        if uri.is_empty() { uri = text_at(x, "item/data/uri") }
+        if uri.is_empty() { continue }
+        let e = Entry { uri, pinned, added_ms: iso_ms(text_at(x, "addedAt/isoString")), played_ms: iso_ms(text_at(x, "playedAt/isoString")) }
+        if pinned { p.pinned.push(move e) } else { p.rest.push(move e) }
+    }
+    p.turn += 1
+    p.turn < 200 && p.turn * 50 < number_at(v, "$list/totalCount")
 }
 
 /// `pins` stops after the pinned ones, which Spotify puts first.
 priv fn graph_entries(mut s: Session, pins: bool) -> Vec<Entry> needs { World } fails { Error } {
-    let out: Vec<Entry> = []
-    let list = "data/me/libraryV3"
-    for turn in 0u64..200 {
-        let v = library_page(mut s, turn * 50)?
-        if dig(v, "$list/items") is .None { fail .Garbled { doing: DOING_ENTRIES, why: "it holds no library (${text_at(v, "$list/__typename")})" } }
-        let n = count_at(v, "$list/items")
-        for i in 0..n {
-            let x = "$list/items/$i"
-            let uri = text_at(v, "$x/item/_uri")
-            if uri.is_empty() { uri = text_at(v, "$x/item/data/uri") }
-            let pinned = flag_at(v, "$x/pinned")
-            if pins && !pinned { return out }
-            if !uri.is_empty() { out.push(Entry { uri, pinned, added_ms: iso_ms(text_at(v, "$x/addedAt/isoString")), played_ms: iso_ms(text_at(v, "$x/playedAt/isoString")) }) }
-        }
-        if n == 0 || (turn + 1) * 50 >= number_at(v, "$list/totalCount") { break }
-    }
-    if pins { return out }
-    let first = [x.clone() for x in out if x.pinned]
-    for x in out { if !x.pinned { first.push(x.clone()) } }
-    first
+    let p = EntryPages {}
+    while p.read_page(library_page(mut s, p.turn * 50)?, pins)? {}
+    EntryPages.finish(move p)
 }
 
 /// The same from the lists and sets that hold it. They do not tell of pins, nor of the last play of Liked Songs.
-priv fn pieced_entries(mut s: Session) -> Vec<Entry> needs { World } fails { Error } {
-    let out: Vec<Entry> = []
-    let lib = s.library()?
-    // Liked Songs has no day; it is always there.
-    out.push(Entry { uri: LIKED_SONGS })
-    for x in lib.lists { out.push(Entry { uri: x.uri.text(), added_ms: x.added_ms }) }
-    for x in lib.folders { out.push(Entry { uri: x.uri.clone(), added_ms: x.added_ms }) }
-    for kind in [Kind.Album, Kind.Artist, Kind.Show] { for r in s.saved(kind)? { out.push(Entry { uri: r.uri.clone(), added_ms: r.added_ms }) } }
+priv fn EntryPages.from_lists(mut p: EntryPages, mut s: Session, lib: Library) -> bool needs { World } fails { Error } {
+    if p.turn == 0 {
+        p.rest.reserve(1 + lib.lists.len() + lib.folders.len())
+        p.rest.push(Entry { uri: LIKED_SONGS })
+        for x in lib.lists { p.rest.push(Entry { uri: x.uri.text(), added_ms: x.added_ms }) }
+        for x in lib.folders { p.rest.push(Entry { uri: x.uri.clone(), added_ms: x.added_ms }) }
+    }
+    let kinds = [Kind.Album, Kind.Artist, Kind.Show]
+    if p.turn < kinds.len() {
+        p.wave.kind = kinds[p.turn]
+        if s.saved_more(mut p.wave)? { return true }
+        let rows = SavedPages.finish(std.mem.replace(mut p.wave, SavedPages { kind: .Album }))
+        p.rest.reserve(rows.len())
+        for r in move rows { p.rest.push(Entry { uri: r.uri, added_ms: r.added_ms }) }
+        p.turn += 1
+        return true
+    }
     try {
+        let latest: Map<str, i64> = Map.new()
         for r in s.recently_played()? {
-            let text = r.uri.text()
-            for i in 0..out.len() { if out[i].uri == text && out[i].played_ms < r.at_ms { out[i].played_ms = r.at_ms } }
+            let uri = r.uri.text()
+            if (latest.get_cloned(uri) ?? 0) < r.at_ms { latest.insert(uri, r.at_ms) }
         }
+        for x in mut p.rest { x.played_ms = latest.get_cloned(x.uri) ?? 0 }
     } catch { e => Journal.note("without the days of playing: ${e.message()}") }
-    out
+    false
+}
+
+priv fn pieced_entries(mut s: Session) -> Vec<Entry> needs { World } fails { Error } {
+    let lib = s.library()?
+    let p = EntryPages {}
+    while p.from_lists(mut s, lib)? {}
+    EntryPages.finish(move p)
 }
 
 /// The addresses of what is pinned, in Spotify's order.

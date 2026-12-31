@@ -12,6 +12,7 @@ test "tags, cover and lyrics come out of every format" {
         let picture = dir.join("cover.jpg")?
         ffmpeg(["-f", "lavfi", "-i", "testsrc=s=300x300", "-frames:v", "1", picture.clone()])?
         let jpeg = std.sys.Fs.read(picture)?
+        let reader = CoverReader.new()
         for name in ["a.mp3", "b.mp3", "c.m4a", "d.m4a", "e.flac", "f.wav", "g.aiff"] {
             let path = dir.join(name)?
             let args: Vec<str> = ["-f", "lavfi", "-i", "sine=440:d=1.5"]
@@ -57,7 +58,15 @@ test "tags, cover and lyrics come out of every format" {
                 "b.mp3" | "c.m4a" | "e.flac" => assert t.lyrics == "plain\nwords"
                 _ => assert t.lyrics.is_empty()
             }
-            let quick = scan(path, false)?
+            for _ in 0..2 {
+                if reader.read(path)? is .Some(c) { assert pictured && c.bytes == jpeg && c.mime == "image/jpeg" } else { assert !pictured }
+            }
+            let art = read_tags(path, .Cover)?
+            assert art.lyrics.is_empty() && art.lines.is_empty() && art.has_cover == pictured
+            if art.cover is .Some(c) { assert c.bytes == jpeg } else { assert !pictured }
+            let words = read_tags(path, .Lyrics)?
+            assert words.lyrics == t.lyrics && words.lines == t.lines && words.cover.is_none() && words.has_cover == pictured
+            let quick = read_tags(path, .Neither)?
             assert quick.title == t.title && quick.has_cover == pictured && quick.cover.is_none() && quick.lyrics.is_empty()
         }
     }
@@ -127,6 +136,7 @@ test "damaged files give fewer answers and never a trap" (seed: u64) {
         let picture = dir.join("p.png")?
         ffmpeg(["-f", "lavfi", "-i", "testsrc=s=32x32", "-frames:v", "1", picture.clone()])?
         let dice = Noise { s: seed * 977 + 5 }
+        let reader = CoverReader.new()
         for name in ["a.mp3", "b.m4a", "c.flac", "d.wav", "e.aiff"] {
             let path = dir.join(name)?
             let args: Vec<str> = ["-f", "lavfi", "-i", "sine=440:d=0.1"]
@@ -160,6 +170,49 @@ test "damaged files give fewer answers and never a trap" (seed: u64) {
     }
 }
 
+test "sound names accept mixed case, with the formats of this platform" {
+    for name in ["é.Mp3", "a folder/song.FlaC", "a.wav", "a.b.WaVe"] { assert is_sound_name(name) }
+    for name in ["", "song", "song.mp3.txt", "a.flac/notes", "s.mp", "song.mp3x"] { assert !is_sound_name(name) }
+    for name in ["music.M4a", "book.m4b"] { assert is_sound_name(name) == !(std.os.target() is .Linux) }
+    for name in ["a.aAc", "a.Aiff", "a.aif", "a.AIFC", "a.caf"] { assert is_sound_name(name) == (std.os.target() is .MacOs) }
+}
+
+test "a folder worker clears its window after a title, a missing and a short file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.mp3", tag(3, 0, frame("TIT2", b"\x03First")))?
+        std.sys.Fs.write("/b.mp3", b"ID3")?
+        std.sys.Fs.write("/c.mp3", tag(3, 0, frame("TIT2", b"\x03Third")))?
+        let songs: Vec<Song> = [Song { path: name.clone(), tags: Tags {} } for name in ["/a.mp3", "/gone.mp3", "/b.mp3", "/c.mp3"]]
+        let bad = std.sync.Mutex.new<Vec<str>>([])
+        look_at(mut songs.items.slice_mut(0, 4), bad)
+        let missed = std.sync.Mutex.into_inner(move bad)
+        assert missed == ["/gone.mp3"]
+        assert songs[1].path.is_empty()
+        assert songs[2].tags.title.is_empty()
+        songs.retain { s => !s.path.is_empty() }
+        assert [s.title() for s in songs] == ["First", "b", "Third"]
+    }
+}
+
+test "parallel batches keep their paths and tags in order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("sound-batches")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for i in 0u64..37 {
+            let name = "song-$i"
+            let title = "\x03Title $i"
+            std.sys.Fs.write(dir.join("$name.mp3")?, tag(3, 0, frame("TIT2", title)))?
+        }
+        let f = read_folder(dir.path())?
+        assert f.songs.len() == 37 && f.unread.is_empty()
+        for i in 0u64..f.songs.len() {
+            if i != 0 { assert f.songs[i - 1].path < f.songs[i].path }
+            let n = f.songs[i].tags.title.replace("Title ", "")
+            assert f.songs[i].path.ends_with("song-$n.mp3")
+        }
+    }
+}
+
 test "a folder is read in order, with its folders" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("sound-folder")?
@@ -183,6 +236,7 @@ test "a length without a header is reckoned from the first frames" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("sound-length")?
         defer std.r#test.TempDir.close_quiet(move dir)
+        let reader = CoverReader.new()
         for name in ["a.mp3", "b.aac"] {
             let path = dir.join(name)?
             let args: Vec<str> = ["-f", "lavfi", "-i", "sine=440:d=20"]

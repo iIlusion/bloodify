@@ -7,8 +7,8 @@ Package {
         symbols: ["vd_*", "Sleep"]
         windows: Link {
             c_sources: ["d3d.c"]
-            c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS"]
-            libs: ["d3d11", "d3dcompiler", "dxguid", "dxgi", "dcomp", "user32"]
+            c_flags: ["-std=c23", "-Oz", "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS"]
+            libs: ["dxguid", "dxgi", "dcomp", "user32"]
         }
     }
 }

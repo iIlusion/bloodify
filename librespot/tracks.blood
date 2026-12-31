@@ -216,9 +216,7 @@ priv fn market(s: Session) -> Market needs { std.sys.Clock } {
     }
 }
 
-/// Spotify's own record of each of `uris` (TRACK_V4 and its like), by address; what it does not know is missing.
-/// 200 at a time, and as many as six such batches at once.
-priv fn records(mut s: Session, uris: Vec<Uri>) -> Map<Uri, Vec<u8>> needs { World } fails { Error } {
+priv fn record_queries(uris: Vec<Uri>) -> Vec<Ask> {
     let batches: Vec<Ask> = []
     let seen: Set<Uri> = Set.new()
     let w = proto.Writer.new()
@@ -234,14 +232,25 @@ priv fn records(mut s: Session, uris: Vec<Uri>) -> Map<Uri, Vec<u8>> needs { Wor
         w.message(2, one.view_of())
         n += 1
         if n == 200 {
-            batches.push(record_batch(owned(w.view_of())))
+            batches.push(record_batch(w.finish()))
             w = proto.Writer.new()
             n = 0
         }
     }
-    if n > 0 { batches.push(record_batch(owned(w.view_of()))) }
+    if n > 0 { batches.push(record_batch(w.finish())) }
+    batches
+}
+
+pub fn Session.records_ahead(mut s: Session, uris: Vec<Uri>) -> Reading needs { World } {
+    group_ahead(mut s, record_queries(uris))
+}
+
+/// Spotify's own record of each of `uris` (TRACK_V4 and its like), by address; what it does not know is missing.
+/// 200 at a time, and as many as six such batches at once.
+priv fn records(mut s: Session, uris: Vec<Uri>, move reading: Reading = Reading {}) -> Map<Uri, Vec<u8>> needs { World } fails { Error } {
+    let bodies = if reading.queries.is_empty() { ask_many(mut s, record_queries(uris))? } else { group_result(mut s, move reading)? }
     let found: Map<Uri, Vec<u8>> = Map.new()
-    for body in ask_many(mut s, batches)? {
+    for body in bodies {
         for p in parts(body, DOING_TRACKS)? {
             if p.n != 2 { continue }
             let kinds = cut(body, p)
@@ -267,8 +276,10 @@ priv fn record_batch(move body: Vec<u8>) -> Ask {
 }
 
 /// Details of many songs and episodes, in the order asked, `.None` for each that Spotify does not know.
-pub fn Session.tracks(mut s: Session, uris: Vec<Uri>) -> Vec<Option<Track>> needs { World } fails { Error } {
-    let found = records(mut s, [u for u in uris if u.kind is .Track | .Episode])?
+pub fn Session.tracks(mut s: Session, uris: Vec<Uri>, move reading: Reading = Reading {}) -> Vec<Option<Track>> needs { World } fails { Error } {
+    let found = if reading.queries.is_empty() {
+        records(mut s, [u for u in uris if u.kind is .Track | .Episode])?
+    } else { records(mut s, uris, move reading)? }
     let m = market(s)
     let out: Vec<Option<Track>> = []
     for u in uris {

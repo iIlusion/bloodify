@@ -11,60 +11,89 @@ priv fn set_of(k: Kind) -> str {
 
 /// Everything of one kind that is saved, the newest first: songs (Liked Songs), albums, artists, shows, episodes.
 pub fn Session.saved(mut s: Session, kind: Kind) -> Vec<Row> needs { World } fails { Error } {
-    if kind is .Playlist { return [Row { uri: p.uri.text() } for p in s.playlists()?] }
-    let last: Error = .NoApp
-    for way in ways(s, true) {
-        try {
-            return if way is .WebApi { web_saved(mut s, kind)? } else { client_saved(mut s, kind)? }
-        } catch { e => {
-            last = e.clone()
-            if !last.is_way_bound() { fail last }
-            Journal.note("another way: ${e.message()}")
-        } }
-    }
-    fail last
+    let p = SavedPages.new(kind)
+    while s.saved_more(mut p)? {}
+    SavedPages.finish(move p)
 }
 
 /// Liked Songs, the newest first.
 pub fn Session.liked(mut s: Session) -> Vec<Row> needs { World } fails { Error } { s.saved(.Track)? }
 
-priv fn client_saved(mut s: Session, kind: Kind) -> Vec<Row> needs { World } fails { Error } {
-    let want = "spotify:${kind.word()}:"
-    [r.clone() for r in read_set(mut s, set_of(kind))? if r.uri.starts_with(want)]
+/// Fetch just one page per turn so a long collection can yield to playback.
+pub struct SavedPages {
+    priv kind: Kind
+    priv web: bool = false
+    priv page: str = ""
+    priv turn: u64 = 0
+    priv rows: Vec<Row> = []
 }
 
-/// One of Spotify's sets, the newest first.
-priv fn read_set(mut s: Session, set: str) -> Vec<Row> needs { World } fails { Error } {
-    let out: Vec<Row> = []
-    let page = ""
-    // Far more pages than anyone has, so a server that repeats itself ends too.
-    for _ in 0u64..1000 {
-        let w = proto.Writer.new()
-        w.string(1, s.account.user)
-        w.string(2, set)
-        w.string(3, page)
-        w.int32(4, 500)
-        let body = ask(mut s, Ask { method: "POST", path: "/collection/v2/paging", accept: COLLECTION, kind: COLLECTION, body: w.finish(), doing: DOING_SAVED })?
-        let before = page
-        page = ""
-        for p in parts(body, DOING_SAVED)? {
-            let b = cut(body, p)
-            if p.n == 2 { page = words(b) }
-            if p.n == 1 {
-                let r = Row { uri: "" }
-                let gone = false
-                for q in parts(b, DOING_SAVED)? {
-                    if q.n == 1 { r.uri = words(cut(b, q)) }
-                    if q.n == 2 { r.added_ms = q.value.to_i64() * 1000 }
-                    if q.n == 3 { gone = q.value != 0 }
-                }
-                if !gone { out.push(move r) }
-            }
-        }
-        if page.is_empty() || page == before { break }
+pub fn SavedPages.new(kind: Kind) -> SavedPages { SavedPages { kind } }
+
+priv fn saved_ask(s: Session, p: SavedPages) -> Ask {
+    let w = proto.Writer.new()
+    w.string(1, s.account.user)
+    w.string(2, set_of(p.kind))
+    w.string(3, p.page)
+    w.int32(4, 500)
+    Ask { method: "POST", path: "/collection/v2/paging", accept: COLLECTION, kind: COLLECTION, body: w.finish(), doing: DOING_SAVED }
+}
+
+pub fn Session.saved_ahead(mut s: Session, p: SavedPages) -> Reading needs { World } {
+    if p.web || p.kind is .Playlist || s.config.route is .WebApi { return Reading {} }
+    let a = saved_ask(s, p)
+    read_ahead(mut s, a)
+}
+
+/// True if the caller should come back for another page.
+pub fn Session.saved_more(mut s: Session, mut p: SavedPages, move reading: Reading = Reading {}) -> bool needs { World } fails { Error } {
+    if p.kind is .Playlist {
+        p.rows = [Row { uri: x.uri.text() } for x in s.playlists()?]
+        return false
     }
-    out.sort_by { a, b => b.added_ms.cmp(a.added_ms) }
-    out
+    if s.config.route is .WebApi { p.web = true }
+    if p.web { return web_saved(mut p, mut s)? }
+    try {
+        let a = saved_ask(s, p)
+        let body = ask(mut s, a, reading.h)?
+        return p.client_page(body)?
+    } catch { e => {
+        if !e.is_way_bound() || ways(s, true).len() < 2 { fail e }
+        Journal.note("another way: ${e.message()}")
+        // An alternate route starts at its own first page.
+        p = SavedPages { kind: p.kind, web: true }
+        true
+    } }
+}
+
+fn SavedPages.client_page(mut a: SavedPages, body: [u8]) -> bool fails { Error } {
+    // Songs and albums share a set. Keep only the rows of the requested kind.
+    let want = "spotify:${a.kind.word()}:"
+    let next = ""
+    for p in parts(body, DOING_SAVED)? {
+        let b = cut(body, p)
+        if p.n == 2 { next = words(b) }
+        if p.n == 1 {
+            let r = Row { uri: "" }
+            let gone = false
+            for q in parts(b, DOING_SAVED)? {
+                if q.n == 1 { r.uri = words(cut(b, q)) }
+                if q.n == 2 { r.added_ms = q.value.to_i64() * 1000 }
+                if q.n == 3 { gone = q.value != 0 }
+            }
+            if !gone && r.uri.starts_with(want) { a.rows.push(move r) }
+        }
+    }
+    a.turn += 1
+    if next.is_empty() || next == a.page || a.turn >= 1000 { return false }
+    a.page = next
+    true
+}
+
+pub fn SavedPages.finish(move p: SavedPages) -> Vec<Row> {
+    let SavedPages { rows, web, kind, .. } = move p
+    if !web && !(kind is .Playlist) { rows.sort_by { a, b => b.added_ms.cmp(a.added_ms) } }
+    rows
 }
 
 /// Whether each of `uris` is saved, liked or followed.

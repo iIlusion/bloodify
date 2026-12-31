@@ -22,7 +22,8 @@ pub fn Type.title_scale(t: Type) -> f32 { match t { .System => 0.8, .Geist => 0.
 pub fn set_type(mut sh: ui.Window, t: Type, dir: str) needs { ui.WindowHost } {
     let system = ".AppleSystemUIFont"
     for (face, weight, file) in [(REGULAR, 0u8, "regular"), (MEDIUM, 1, "medium"), (HALF, 2, "half"), (BOLD, 3, "bold"), (DIGITS, 0, "regular")] {
-        if !(t is .Geist | .SerifGeist) || !sh.font(face, "$dir/geist-$file.ttf", weight) { let _ = sh.font(face, system, weight) }
+        let path = if std.os.target() is .Windows { "$dir/geist-variable.ttf" } else { "$dir/geist-$file.ttf" }
+        if !(t is .Geist | .SerifGeist) || !sh.font(face, path, weight) { let _ = sh.font(face, system, weight) }
     }
     let _ = sh.font_features(DIGITS, "tnum")
     if std.os.target() is .Windows && !sh.font(SIGNS, "Segoe Fluent Icons", 0) { let _ = sh.font(SIGNS, "Segoe MDL2 Assets", 0) }
@@ -48,6 +49,7 @@ const BRIGHT: u32 = 0xff3550
 /// changes it and is drawn in the same breath.
 pub linear struct Look {
     pub covers: Covers
+    verses: std.sync.Mutex<VerseLayout> = std.sync.Mutex.new(VerseLayout {})
     /// What of the song's place macOS draws above this: 1 the line, 2 the clock.
     pub apart: i32 = 0
     /// The visual's picture; none while nothing is drawn.
@@ -108,7 +110,7 @@ fn plus(mut v: ui.View<Msg>, look: Look, s: State, key: str, label: str, box: f3
 }
 
 /// Many numbers in one, for `memo`: a part of the window whose stamp is the same as in the frame before is not drawn anew.
-fn stamp(xs: Vec<u64>) -> u64 {
+fn stamp(xs: [u64]) -> u64 {
     let out: u64 = 7
     for x in xs { out = ui.stamp_mix(out, x) }
     out
@@ -117,8 +119,8 @@ fn bits(x: f32) -> u64 { std.f32.to_bits(x).to_u64() }
 
 /// What any part of the window may depend on. Everything that is done or told counts in `stirs`; what is left out there is
 /// here, or drawn apart from the parts that are replayed.
-fn State.window_stamp(s: State, look: Look) -> Vec<u64> {
-    [if s.rolling { s.roll * 2 + 1 } else { 0 }, (s.today_ms / 3_600_000).to_u64(), bits(look.k), s.stirs, s.lib.rev, s.browse_rev, look.covers.rev, bits(look.fade), bits(look.wide), s.playing, if s.play.on { 1 } else { 0 }, if s.play.loading { 1 } else { 0 }, bits(s.w), bits(s.h)]
+fn State.window_stamp(s: State, look: Look) -> [u64; 15] {
+    [if s.rolling { s.roll * 2 + 1 } else { 0 }, (s.today_ms / 3_600_000).to_u64(), bits(look.k), s.stirs, s.lib.rev, s.browse_rev, look.covers.rev, bits(look.fade), bits(look.wide), s.playing, if s.play.on { 1 } else { 0 }, if s.play.loading { 1 } else { 0 }, bits(s.w), bits(s.h), if s.minimized { 1 } else { 0 }]
 }
 
 /// Whether parts of the window may be replayed: not while something is dragged, or a field is written in.
@@ -763,7 +765,7 @@ fn pill(mut v: ui.View<Msg>, key: str, label: str, symbol_name: str, strong: boo
 }
 
 /// A picture with round corners, or what stands for one that is missing or on its way.
-fn cover(mut v: ui.View<Msg>, look: Look, key: str, url: str, name: str, size: f32, radius: f32) {
+fn cover(mut v: ui.View<Msg>, look: Look, key: str, url: view str, name: str, size: f32, radius: f32) {
     if url == LIKED {
         v.stack(key, ui.Box { w: px(size), h: px(size), style: v.style(ui.Style { radius, gradient: .Some(ui.Gradient { from: ink(BRIGHT), to: ink(0x4a0612), vertical: true }) }) }) { v =>
             v.decorative()
@@ -772,11 +774,19 @@ fn cover(mut v: ui.View<Msg>, look: Look, key: str, url: str, name: str, size: f
         return
     }
     if url.starts_with(MOSAIC) {
-        let four = parts(url)
+        let starts = tile_starts(url)
         let half = size * 0.5
         v.col(key, ui.Box { w: px(size), h: px(size), style: v.style(ui.Style { radius, clip_children: true }) }) { v =>
             v.decorative()
-            for i in 0u64..2 { v.row_ix(i, ui.Box { h: px(half) }) { v => for j in 0u64..2 { if i * 2 + j < four.len() { cover(mut v, look, ["l", "r"][j], four[i * 2 + j], name, half, 0.0) } } } }
+            for i in 0u64..2 { v.row_ix(i, ui.Box { h: px(half) }) { v =>
+                for j in 0u64..2 {
+                    let k = i * 2 + j
+                    if starts[k + 1] > 0 {
+                        let u = tile_url(url, starts[k], starts[k + 1])
+                        if !u.starts_with(MOSAIC) { cover(mut v, look, ["l", "r"][j], u, name, half, 0.0) }
+                    }
+                }
+            } }
         }
         return
     }
@@ -814,8 +824,17 @@ fn cover(mut v: ui.View<Msg>, look: Look, key: str, url: str, name: str, size: f
 /// The picture of a playlist, an album or an artist: where a playlist has none of its own, the one made of its songs as
 /// they are now, whatever `url` was when `uri` was told of.
 fn face(mut v: ui.View<Msg>, look: Look, s: State, uri: str, url: str, name: str, size: f32, radius: f32) {
-    let now = if sort_of(uri) is .Playlist { look.covers.steady(uri, s.lib.art(uri, url), size > 128.0) } else { url.clone() }
-    cover(mut v, look, "c", now, name, size, radius)
+    if sort_of(uri) is .Playlist && s.lib.made_for(uri) is .Some(now) {
+        playlist_cover(mut v, look, uri, now, name, size, radius)
+    } else {
+        playlist_cover(mut v, look, uri, url, name, size, radius)
+    }
+}
+
+fn playlist_cover(mut v: ui.View<Msg>, look: Look, uri: str, url: str, name: str, size: f32, radius: f32) {
+    if look.covers.previous(uri, url, size > 128.0) is .Some(old) {
+        cover(mut v, look, "c", old, name, size, radius)
+    } else { cover(mut v, look, "c", url, name, size, radius) }
 }
 
 /// A slider: a line with a round head that shows under the pointer. `at` is 0 to 1; `send` gets the same.
@@ -852,7 +871,8 @@ fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color { ui.Color.mix_srgb(a, b, t
 fn gap(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, px(h)) }
 
 pub fn Look.close(move l: Look) {
-    let Look { covers, .. } = move l
+    let Look { covers, verses, .. } = move l
+    let _ = std.sync.Mutex.into_inner(move verses)
     Covers.close(move covers)
 }
 

@@ -51,12 +51,40 @@ fn draw_choices(mut v: ui.View<Msg>, s: State, items: Vec<Choice>) {
 
 const ADDER_W: f32 = 360.0
 
+const TICK_H: f32 = 58.0
+const TICK_HEAD: f32 = 36.0
+
+priv fn group_h(n: u64) -> f32 { if n == 0 { 0.0 } else { TICK_HEAD + TICK_H * n.to_f32() } }
+
+// Each non-empty group starts with a shorter heading. Jump to the first
+// visible row in constant time, then count only the rows that fit.
+fn tick_span(off: f32, room: f32, had: u64, rest: u64) -> ui.ListAt {
+    let split = if had == 0 { 0 } else { had + 1 }
+    let count = split + (if rest == 0 { 0 } else { rest + 1 })
+    let second = rest > 0 && off >= group_h(had)
+    let first = if second { split } else { 0 }
+    let top = (if second { group_h(had) } else { 0.0 }) - off
+    if top + TICK_HEAD <= 0.0 {
+        let skip = ((0.0 - top - TICK_HEAD) / TICK_H).to_u64()
+        first += 1 + skip
+        top += TICK_HEAD + skip.to_f32() * TICK_H
+    }
+    let end = first
+    let y = top
+    while end < count && y < room {
+        y += if end == 0 || end == split { TICK_HEAD } else { TICK_H }
+        end += 1
+    }
+    ui.ListAt { first, end, anchor: first, top, sticky: .None, count }
+}
+
 /// Where songs are saved, and where they could be: a tick puts them in, taking it away takes them out.
 fn draw_adder(mut v: ui.View<Msg>, look: Look, s: State, a: Adder) {
     draw_behind(mut v, 0.0)
     let (had, rest) = s.adder_lists(a)
     let rows = had.len() + rest.len()
-    let h = std.f32.min(192.0 + rows.to_f32() * 58.0 + (if had.is_empty() { 0.0 } else { 36.0 }) + (if rest.is_empty() { 0.0 } else { 36.0 }), std.f32.min(s.h - 60.0, 600.0))
+    let content = group_h(had.len()) + group_h(rest.len())
+    let h = std.f32.min(192.0 + content, std.f32.min(s.h - 60.0, 600.0))
     let x = std.f32.clamp(a.x - 40.0, 8.0, s.w - ADDER_W - 8.0)
     // Above what it was opened from when that stands low.
     let y = std.f32.clamp(if a.y > s.h * 0.55 { a.y - h - 10.0 } else { a.y + 8.0 }, 8.0, s.h - h - 8.0)
@@ -64,7 +92,7 @@ fn draw_adder(mut v: ui.View<Msg>, look: Look, s: State, a: Adder) {
         v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 0.0 } }) { v =>
             v.row("top", ui.Box { h: px(30.0), align: .Center }) { v =>
                 line(mut v, "t", if a.songs.len() == 1 { "Add to playlist" } else { "Add ${songs(a.songs.len())} to playlist" }, .Fill, type_of(14.0, HALF, DIM))
-                if !a.done { spinner(mut v, "s", 22.0, ink(BLOOD)) }
+                if !a.done { spinner(mut v, s, "s", 22.0, ink(BLOOD)) }
             }
             field(mut v, s.way(), "find", "Find a playlist", a.text, 0.0, "magnifyingglass") { move t => .AdderText(t) }
             v.row("new", ui.Box { h: px(48.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
@@ -73,25 +101,37 @@ fn draw_adder(mut v: ui.View<Msg>, look: Look, s: State, a: Adder) {
                 line(mut v, "t", "New playlist", .Fill, type_of(16.0, REGULAR, TEXT))
             }
             v.rect("l", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.08)) }) })
-            v.scroll("lists", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { v =>
-                for (key, title, those) in [("had", "Saved in", had.clone()), ("rest", "Recently updated", rest.clone())] {
-                    if those.is_empty() { continue }
-                    v.row(key, ui.Box { h: px(36.0), align: .End, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { v => line(mut v, "t", title, .Fill, type_of(13.0, HALF, FAINT)) }
-                    for i in those { draw_tick(mut v, look, s, a, i) }
-                }
-                if rows == 0 { v.text("none", "No playlist of yours is called that", v.style(type_of(14.0, REGULAR, FAINT))) }
+            if rows == 0 {
+                v.text("none", "No playlist of yours is called that", v.style(type_of(14.0, REGULAR, FAINT)))
+                return
             }
+            // Top padding, title, field, new playlist and rule.
+            let room = std.f32.max(h - (12.0 + 30.0 + 36.0 + 48.0 + 1.0), 0.0)
+            let most = std.f32.max(content + 10.0 - room, 0.0)
+            let span = tick_span(std.f32.min(a.off, most), room, had.len(), rest.len())
+            let split = if had.is_empty() { 0 } else { had.len() + 1 }
+            v.list("lists", ui.Box { h: .Fill }, span) { v =>
+                for row in span.first..span.end {
+                    let saved = row < split
+                    if row == 0 || row == split {
+                        let title = if saved { "Saved in" } else { "Recently updated" }
+                        v.row(if saved { "had" } else { "rest" }, ui.Box { h: px(TICK_HEAD), align: .End, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { v => line(mut v, "t", title, .Fill, type_of(13.0, HALF, FAINT)) }
+                    } else {
+                        draw_tick(mut v, look, s, a, if saved { had[row - 1] } else { rest[row - split - 1] })
+                    }
+                }
+            }
+            v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.AdderRoll { dy, most }) } else { .Pass } }
         }
     }
 }
 
 priv fn draw_tick(mut v: ui.View<Msg>, look: Look, s: State, a: Adder, i: u64) {
     let q = s.lib.side[i]
-    let n = if a.has.get_view(q.uri) is .Some(x) { x.len() } else { 0 }
-    let known = a.has.contains(q.uri)
+    let (n, known) = if a.has.get_view(q.uri) is .Some(x) { (x.len(), true) } else { (0u64, false) }
     let all = n == a.songs.len()
     let long = s.length_of(q)
-    v.row_ix(i, ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
+    v.row_ix(i, ui.Box { h: px(TICK_H), gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
         // One that wasn't looked at yet could already have it.
         if known { v.on_click(.AdderTick(q.uri.clone())) }
         draw_face(mut v, look, q, 46.0, 5.0)
@@ -206,7 +246,7 @@ fn draw_credits(mut v: ui.View<Msg>, s: State) {
             v.spacer("g", .Fill, px(8.0))
             if c.lines.is_empty() {
                 v.col("wait", ui.Box { h: px(room), align: .Center, justify: .Center }) { v =>
-                    if c.trouble.is_empty() { spinner(mut v, "s", 36.0, ink(BLOOD)) } else { v.text("w", c.trouble, v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(14.5, REGULAR, .Center) })) }
+                    if c.trouble.is_empty() { spinner(mut v, s, "s", 36.0, ink(BLOOD)) } else { v.text("w", c.trouble, v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(14.5, REGULAR, .Center) })) }
                 }
                 return
             }

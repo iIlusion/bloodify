@@ -265,8 +265,7 @@ pub fn Library.settled(mut l: Library, ticket: u64, fresh: Vec<List>) {
     let on: Vec<str> = []
     lists_of(w.edit, mut on)
     for uri in on {
-        if l.there.contains(uri) {
-            let base = (try l.there.get(uri)).ok() ?? continue
+        if l.there.remove(uri) is .Some(base) {
             base.change(w.edit)
             l.there.insert(uri.clone(), base)
         }
@@ -295,17 +294,17 @@ pub fn Library.fresh(mut l: Library, move list: List) {
     l.show(uri)
 }
 
-/// More rows of a list that comes in parts.
 /// One shelf of a page, with more in it.
 pub fn Library.shelved(mut l: Library, uri: str, shelf: Shelf) {
-    let list = (try l.there.get(uri)).ok() ?? return
+    let list = l.there.remove(uri) ?? return
     for x in mut list.shelves { if x.name == shelf.name { x.cards = shelf.cards.clone() } }
     l.fresh(list)
 }
 
-pub fn Library.more(mut l: Library, uri: str, rows: Vec<Row>) {
-    let base = (try l.there.get(uri)).ok() ?? (try l.lists.get(uri)).ok() ?? return
-    for r in rows { base.rows.push(r.clone()) }
+/// More rows of a list that comes in parts. Keep the storage of the earlier pages.
+pub fn Library.more(mut l: Library, uri: str, move rows: Vec<Row>) {
+    let base = l.there.remove(uri) ?? l.lists.remove(uri) ?? return
+    for r in move rows { base.rows.push(move r) }
     l.there.insert(uri.clone(), base)
     l.show(uri)
 }
@@ -335,15 +334,12 @@ priv fn Library.show_side(mut l: Library) {
 
 /// What `uri` looks like: as it is there, and the waiting changes on top.
 priv fn Library.show(mut l: Library, uri: str) {
-    let base = (try l.there.get(uri)).ok() ?? return
-    let busy = false
-    for w in l.waiting {
-        if touches(w.edit, uri) {
-            busy = true
-            base.change(w.edit)
-        }
+    // Only pending edits need both versions of the list.
+    let base = l.there.remove(uri) ?? return
+    if l.waiting.any({ w => touches(w.edit, uri) }) {
+        l.there.insert(uri.clone(), base.clone())
+        for w in l.waiting { if touches(w.edit, uri) { base.change(w.edit) } }
     }
-    if !busy { let _ = l.there.remove(uri) }
     // Its picture goes with its songs, as long as enough of them are here.
     if base.made {
         if l.four_of(base) is .Some(x) {
@@ -353,7 +349,7 @@ priv fn Library.show(mut l: Library, uri: str) {
         } else if base.cover.is_empty() { base.cover = l.art(uri, "") }
     }
     if uri == LIKED {
-        l.liked = Set.new()
+        l.liked = Set.with_capacity(base.rows.len())
         for r in base.rows { l.liked.insert(r.song) }
     }
     l.lists.insert(uri.clone(), base)
@@ -405,26 +401,40 @@ pub fn Library.rename(mut l: Library, names: Map<str, str>) {
     l.rev += 1
 }
 
-/// The picture of a list from the covers of its songs, in their order, like Spotify's own programs: the first four
-/// different ones among a hundred, or the first one when there are fewer. `whole` tells that no more are to come; without
-/// it, `.None` when more are needed.
-pub fn made_of(covers: Vec<str>, whole: bool) -> Option<str> {
-    let four: Vec<str> = []
-    for c in covers.slice(0, std.num.min(covers.len(), 100)) { if !c.is_empty() && !four.contains(c) {
-        four.push(c.clone())
-        if four.len() == 4 { break }
-    } }
-    if four.len() == 4 || whole || covers.len() >= 100 { .Some(mosaic(four)) } else { .None }
-}
-priv fn Library.four_of(l: Library, x: List) -> Option<str> {
-    made_of([l.songs.get(x.rows[i].song).cover.clone() for i in 0..std.num.min(x.rows.len(), 100)], x.rows.len() >= x.total)
+// Four distinct covers decide the artwork. Look at up to a hundred, but
+// never create a temporary list of all the song addresses or row records.
+struct Artwork { urls: Vec<str> = [] }
+
+fn Artwork.add(mut a: Artwork, cover: str) -> bool {
+    if !cover.is_empty() && !a.urls.contains(cover) { a.urls.push(cover.clone()) }
+    a.urls.len() == 4
 }
 
-/// The picture of a playlist as it is here now; `other` when none was made for it.
+fn Artwork.result(a: Artwork, whole: bool, seen: u64) -> Option<str> {
+    if a.urls.len() == 4 || whole || seen >= 100 { .Some(mosaic(a.urls)) } else { .None }
+}
+
+pub fn made_of(covers: Vec<str>, whole: bool) -> Option<str> {
+    let a = Artwork {}
+    for i in 0..std.num.min(covers.len(), 100) { if a.add(covers[i]) { break } }
+    a.result(whole, covers.len())
+}
+
+priv fn Library.four_of(l: Library, x: List) -> Option<str> {
+    let a = Artwork {}
+    for i in 0..std.num.min(x.rows.len(), 100) { if a.add(l.songs.get(x.rows[i].song).cover) { break } }
+    a.result(x.rows.len() >= x.total, x.rows.len())
+}
+
+/// The current playlist picture when one has been made, borrowed for drawing.
+fn Library.made_for(l: Library, uri: str) -> Option<view str> from { l } {
+    if l.list(uri) is .Some(x) && x.made && !x.cover.is_empty() { return .Some(x.cover) }
+    for s in l.side { if s.uri == uri && s.made && !s.cover.is_empty() { return .Some(s.cover) } }
+    .None
+}
+
 pub fn Library.art(l: Library, uri: str, other: str) -> str {
-    if l.list(uri) is .Some(x) { if x.made && !x.cover.is_empty() { return x.cover.clone() } }
-    for s in l.side { if s.uri == uri && s.made && !s.cover.is_empty() { return s.cover.clone() } }
-    other.clone()
+    if l.made_for(uri) is .Some(x) { x.to_owned() } else { other.clone() }
 }
 
 /// A picture for a list that has none of its own, made of its songs as they were at `of`.

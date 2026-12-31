@@ -176,20 +176,25 @@ priv fn rest_or_fail(until: u64) needs { std.sys.Clock } fails { Error } {
 
 /// Asks, with both tokens, over several servers when one does not answer. The body of a good answer.
 /// Only for questions that may be asked twice.
-priv fn ask(mut s: Session, a: Ask) -> Vec<u8> needs { World } fails { Error } {
+priv fn ask(mut s: Session, a: Ask, started: u64 = 0) -> Vec<u8> needs { World } fails { Error } {
     let last: Error = .Network { doing: a.doing.clone(), why: "nobody answered" }
     let renewed = false
     for turn in 0u64..6 {
         if turn > 0 { Journal.note("once more: ${last.message()}") }
-        rest_or_fail(s.client_calm)?
-        let got: Result<Response, Error> = try { fetch(dress(mut s, a)?, a.doing)? }
-        match got {
+        // An early GET still uses the normal status, retry and rate limit handling.
+        let got: Result<Response, Error> = if turn == 0 && started != 0 {
+            try fetch_end(started, a.doing, a.doing)
+        } else {
+            rest_or_fail(s.client_calm)?
+            try { fetch(dress(mut s, a)?, a.doing)? }
+        }
+        match move got {
             .Err(e) => {
                 last = e.clone()
                 if !e.is_passing() { fail last }
             },
             .Ok(r) => {
-                if r.status >= 200 && r.status < 300 { return r.body.clone() }
+                if r.status >= 200 && r.status < 300 { return r.body }
                 last = .Http { doing: a.doing.clone(), status: r.status }
                 if r.status == 401 && !renewed {
                     renewed = true
@@ -221,17 +226,17 @@ priv fn next_server(mut s: Session) {
 
 /// Several questions at once, six on their way at a time; the answers in the order of the questions.
 /// Only for questions that may be asked twice: one that fails is asked again by itself.
-priv fn ask_many(mut s: Session, all: Vec<Ask>) -> Vec<Vec<u8>> needs { World } fails { Error } {
+priv fn ask_many(mut s: Session, all: Vec<Ask>, move started: Vec<u64> = []) -> Vec<Vec<u8>> needs { World } fails { Error } {
     let out: Vec<Vec<u8>> = []
     for _ in 0..all.len() { out.push([]) }
     if all.len() == 1 {
-        out[0] = ask(mut s, all[0])?
+        out[0] = ask(mut s, all[0], if started.is_empty() { 0 } else { started[0] })?
         return out
     }
-    rest_or_fail(s.client_calm)?
-    let running: Vec<(u64, u64)> = []
+    if started.is_empty() { rest_or_fail(s.client_calm)? }
+    let running: Vec<(u64, u64)> = [(i, started[i]) for i in 0..started.len()]
     let again: Vec<u64> = []
-    let next: u64 = 0
+    let next = started.len()
     try {
         while next < all.len() || !running.is_empty() {
             while next < all.len() && running.len() < 6 {
@@ -245,7 +250,7 @@ priv fn ask_many(mut s: Session, all: Vec<Ask>) -> Vec<Vec<u8>> needs { World } 
             let status = Web.status(h)
             let whole = Web.going(h) is .Done
             Web.drop(h)
-            running = running.slice(1, running.len())
+            running.drop_front(1)
             if whole && status >= 200 && status < 300 { out[which] = move body } else { again.push(which) }
         }
     } catch { e => {

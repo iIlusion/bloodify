@@ -326,9 +326,11 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if !open { s.dialog = .Some(.Keys) }
         }
         .PaletteText(t) => s.palette_find(t)
-        .PaletteMove(down) => if s.palette is .Some(p) {
+        .PaletteMove(down) => {
+            let .Some(p) = std.mem.replace(mut s.palette, .None) else { return }
             let n = p.found.len()
-            if n > 0 { s.palette = .Some(Palette { at: (p.at + (if down { 1 } else { n - 1 })) % n, ..p.clone() }) }
+            if n > 0 { p.at = (p.at + (if down { 1 } else { n - 1 })) % n }
+            s.palette = .Some(p)
         }
         .Life => s.dialog = .Some(.Life)
         .AskedMove(down) => if s.asking {
@@ -410,7 +412,17 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .SubOpen(open) => if s.menu is .Some(had) && had.open != open { s.menu = .Some(Menu { open, ..had.clone() }) }
         .Adder { songs, x, y } => s.open_adder(songs, x, y, mut cmds)
         .AdderNow => if s.play.song is .Some(n) { s.open_adder([n], if s.right_w() > 0.0 && (s.right is .Now) { s.w - s.right_w() } else { 300.0 }, s.h - BAR_H, mut cmds) }
-        .AdderText(t) => if s.adder is .Some(a) { s.adder = .Some(Adder { text: t, ..a.clone() }) }
+        .AdderText(t) => {
+            let .Some(a) = std.mem.replace(mut s.adder, .None) else { return }
+            a.text = t
+            a.off = 0.0
+            s.adder = .Some(a)
+        }
+        .AdderRoll { dy, most } => {
+            let .Some(a) = std.mem.replace(mut s.adder, .None) else { return }
+            a.off = std.f32.clamp(std.f32.min(a.off, most) + dy, 0.0, most)
+            s.adder = .Some(a)
+        }
         .AdderTick(uri) => s.adder_tick(uri, mut cmds)
         .DialogText(t) => match s.dialog {
             .Some(.Make { songs, .. }) => s.dialog = .Some(.Make { name: t, songs: songs.clone() })
@@ -535,11 +547,15 @@ pub fn State.go(mut s: State, move p: Place) {
 priv fn State.known_of(s: State, uri: str) -> Option<List> {
     for x in s.lib.side { if x.uri == uri { return .Some(List { uri: uri.clone(), name: x.name.clone(), cover: x.cover.clone() }) } }
     for c in s.recent { if c.uri == uri { return .Some(List { uri: uri.clone(), name: c.name.clone(), cover: c.cover.clone() }) } }
-    let all = s.home.clone()
-    for f in s.found.shelves { all.push(f.clone()) }
-    if s.open_list() is .Some(l) { for f in l.shelves { all.push(f.clone()) } }
-    if s.open_shelf() is .Some(f) { all.push(f.to_owned()) }
-    for f in all { for c in f.cards { if c.uri == uri { return .Some(List { uri: uri.clone(), name: c.name.clone(), cover: c.cover.clone() }) } } }
+    for f in s.home { if f.known_of(uri) is .Some(l) { return .Some(l) } }
+    for f in s.found.shelves { if f.known_of(uri) is .Some(l) { return .Some(l) } }
+    if s.open_list() is .Some(x) { for f in x.shelves { if f.known_of(uri) is .Some(l) { return .Some(l) } } }
+    if s.open_shelf() is .Some(f) { return f.known_of(uri) }
+    .None
+}
+
+priv fn Shelf.known_of(f: Shelf, uri: str) -> Option<List> {
+    for c in f.cards { if c.uri == uri { return .Some(List { uri: uri.clone(), name: c.name.clone(), cover: c.cover.clone() }) } }
     .None
 }
 
@@ -642,8 +658,9 @@ priv fn State.roll_on(mut s: State, mut cmds: ui.Cmds<Msg>) {
 priv fn State.scroll_to(mut s: State, y: f32) {
     let to = std.f32.clamp(y, 0.0, s.most())
     // Another row comes under the pointer; which one, its next move tells.
-    if to != s.off() { s.lit = .None }
-    s.scroll.insert(s.place.key(), to)
+    let key = s.place.key()
+    if to != (s.scroll.get_cloned(key) ?? 0.0) { s.lit = .None }
+    s.scroll.insert(key, to)
     s.find_more()
 }
 
@@ -720,13 +737,11 @@ priv fn State.pick_out(mut s: State) {
     let out: Vec<u64> = []
     let words = [std.text.lower(x) for x in s.filter.split(" ") if !x.is_empty()]
     if !words.is_empty() && s.open_list() is .Some(l) {
+        let bytes: Vec<u8> = []
         for k in 0..l.rows.len() {
             let i = if k < s.order.len() { s.order[k].to_u64() } else { k }
             let n = s.lib.songs.get(l.rows[i].song)
-            let all = std.text.lower("${n.name} ${n.by} ${n.album}")
-            let has = true
-            for w in words { if !all.contains(w) { has = false } }
-            if has { out.push(i) }
+            if score_in(mut bytes, words, n.name, n.by, n.album) > 0 { out.push(i) }
         }
     }
     s.matches = out
@@ -1048,7 +1063,7 @@ priv fn State.play_list(mut s: State, uri: str, at: Option<u64>, mixed: bool, mu
         s.queue.shuffle = s.shuffled.contains(uri)
         s.queue.smart = s.queue.smart && s.queue.shuffle
     }
-    s.queue.start(uri, name, songs, from)
+    s.queue.start_with(uri, name, move songs, from)
     if s.queue.now is .Some(e) {
         // From the start of a list the first song that can be played begins; a chosen one says why it can't.
         if at is .None && !s.lib.songs.get(e.song).blocked.is_empty() { s.skip(true, mut cmds) } else { s.start(e, mut cmds) }
@@ -1224,7 +1239,7 @@ priv fn State.open(mut s: State, on: Spot, mut cmds: ui.Cmds<Msg>) {
                 let all = s.found.songs.clone()
                 s.remember_search()
                 if s.queue.from != "search" { s.queue.shuffle = false }
-                s.queue.start("search", "", all, .Some(i))
+                s.queue.start_with("search", "", move all, .Some(i))
                 if s.queue.now is .Some(e) { s.start(e, mut cmds) }
             } else if s.open_list() is .Some(l) {
                 let k = s.row_at(i) ?? return
@@ -1234,7 +1249,7 @@ priv fn State.open(mut s: State, on: Spot, mut cmds: ui.Cmds<Msg>) {
         }
         .Offer(i) => if i < s.offers.songs.len() {
             let all = s.offers.songs.slice(0, std.num.min(OFFERS, s.offers.songs.len()))
-            s.queue.start("offers", "", all, .Some(i))
+            s.queue.start_with("offers", "", move all, .Some(i))
             if s.queue.now is .Some(e) { s.start(e, mut cmds) }
         }
         .Side(i) => if i < s.lib.side.len() {
@@ -1338,8 +1353,8 @@ priv fn State.right_click(mut s: State, move on: Spot, x: f32, y: f32) {
         }
         if on is .Line(_) { items.push(Choice { label: "Remove from queue", symbol: "xmark", act: .Unline }) }
         if d.songs.len() == 1 && !local {
-            let names = one.by.split(", ")
-            let several = one.by_uris.len() > 1 && names.len() == one.by_uris.len()
+            let names: Vec<str> = if one.by_uris.len() > 1 { one.by.split(", ") } else { [] }
+            let several = names.len() > 1 && names.len() == one.by_uris.len()
             items.push(Choice { label: "Go to song radio", symbol: "dot.radiowaves.left.and.right", act: .Radio, line: true })
             items.push(Choice { label: "Go to artist", symbol: "person", act: .Artist, more: several })
             if several { for i in 0..names.len() { subs.push(Choice { label: names[i].clone(), symbol: "person", act: .ArtistNo(i) }) } }
@@ -1458,37 +1473,50 @@ priv fn State.open_adder(mut s: State, which: Vec<u32>, x: f32, y: f32, mut cmds
     if real.is_empty() { return }
     s.close_all()
     s.ticket += 1
-    let a = Adder { songs: real.clone(), x, y, ticket: s.ticket }
+    let a = Adder { songs: real, x, y, ticket: s.ticket }
+    let many = a.songs.len() > 4
+    let present = std.BitSet.new()
     // Lists that are here in full are known at once; the library's thread tells of the rest.
     for q in s.lib.side {
         if !q.mine || q.folder { continue }
         if s.lib.list(q.uri) is .Some(l) && (l.rows.len() == l.total || q.uri == LIKED) {
             let day: i64 = 0
-            for r in l.rows { day = std.num.max(day, r.added_ms) }
-            a.learn(q.uri, [i for i in 0..real.len() if l.rows.any({ r => r.song == real[i] })], day)
+            // For a large selection avoid rescanning the list for every song.
+            // The bitset is reused and duplicates keep their selection order.
+            if many { present.clear_all() }
+            for r in l.rows {
+                day = std.num.max(day, r.added_ms)
+                if many { let _ = present.set(r.song.to_u64()) }
+            }
+            let has = if many {
+                [i for i in 0..a.songs.len() if present.get(a.songs[i].to_u64())]
+            } else {
+                [i for i in 0..a.songs.len() if l.rows.any({ r => r.song == a.songs[i] })]
+            }
+            a.learn(q.uri, move has, day)
         }
     }
-    s.asks.push(.Where { ticket: s.ticket, songs: [s.lib.songs.get(n).uri.clone() for n in real] })
+    s.asks.push(.Where { ticket: s.ticket, songs: [s.lib.songs.get(n).uri.clone() for n in a.songs] })
     s.adder = .Some(a)
     cmds.focus(ui.key("window").child("adder").child("panel").child("in").child("find").child("f"))
 }
 
-fn Adder.learn(mut a: Adder, uri: str, has: Vec<u64>, day: i64) {
+fn Adder.learn(mut a: Adder, uri: str, move has: Vec<u64>, day: i64) {
     if has.len() == a.songs.len() && !a.has.contains(uri) { a.had.insert(uri.clone()) }
-    a.has.insert(uri.clone(), has.clone())
+    a.has.insert(uri.clone(), move has)
     a.changed.insert(uri.clone(), day)
 }
 
 /// The playlists the panel shows: first those that have the songs, then the rest, where something was added last on top.
 pub fn State.adder_lists(s: State, a: Adder) -> (Vec<u64>, Vec<u64>) {
     let words = [std.text.lower(w) for w in a.text.split(" ") if !w.is_empty()]
+    let bytes: Vec<u8> = []
     let had: Vec<u64> = []
     let rest: Vec<(i64, u64)> = []
     for i in 0..s.lib.side.len() {
         let q = s.lib.side[i]
         if !q.mine || q.folder { continue }
-        let name = std.text.lower(q.name)
-        if words.any({ w => !name.contains(w) }) { continue }
+        if score_in(mut bytes, words, q.name) == 0 { continue }
         if a.had.contains(q.uri) { had.push(i) } else { rest.push((0 - std.num.max(a.changed.get_cloned(q.uri) ?? 0, q.added_ms), i)) }
     }
     rest.sort_by { x, y => if x.0 != y.0 { x.0.cmp(y.0) } else { x.1.cmp(y.1) } }
@@ -1500,11 +1528,16 @@ pub fn State.length_of(s: State, q: Side) -> u64 { if s.lib.list(q.uri) is .Some
 
 /// Puts the songs into a playlist, or takes them out when it has them all.
 priv fn State.adder_tick(mut s: State, uri: str, mut cmds: ui.Cmds<Msg>) {
-    let .Some(a) = s.adder.clone() else { return }
-    let has = a.has.get_cloned(uri) ?? []
+    let .Some(a) = std.mem.replace(mut s.adder, .None) else { return }
+    let has = a.has.remove(uri) ?? []
     let name = s.name_of(uri)
     let all = has.len() == a.songs.len()
-    let which = [a.songs[i] for i in 0..a.songs.len() if all || !has.contains(i)]
+    let which: Vec<u32> = Vec.with_capacity(a.songs.len())
+    // Both the library and open_adder report positions in ascending order.
+    let k: u64 = 0
+    for i in 0..a.songs.len() {
+        if !all && k < has.len() && has[k] == i { k += 1 } else { which.push(a.songs[i]) }
+    }
     if uri == LIKED { s.like(which, mut cmds) } else if all {
         s.change(.Drop { list: uri.clone(), songs: which }, "Removed from $name", mut cmds)
     } else {

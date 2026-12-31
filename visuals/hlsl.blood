@@ -78,15 +78,20 @@ priv const HLSL_WORDS: [(str, str); 24] = [
 pub fn Visual.hlsl(v: Visual) -> str { hlsl_of(v.msl) }
 
 priv fn hlsl_of(msl: str) -> str {
-    let out: str = HLSL_HEAD.clone()
+    let out = std.text.with_capacity(HLSL_HEAD.len() + msl.len())
+    out.push(HLSL_HEAD)
     // The settings, each at the place where they are packed.
     let from = msl.find("struct alignas(16) Params {") ?? 0
     let types: Vec<(str, str)> = []
-    let body: str = ""
+    let body = std.text.with_capacity(msl.len())
     let inside = false
     let within = 0u8 // 0 before the visual's own code, 1 in it, 2 past it, 3 in the way in
     out.push("cbuffer Params : register(b1) {\n")
-    for line in msl[from..msl.len()].clone().split("\n") {
+    let next = from
+    while next <= msl.len() {
+        let end = std.bytes.find_byte(msl, next, msl.len(), '\n')
+        let line = msl[next..end]
+        next = end + 1
         if line.starts_with("struct alignas(16) Params") {
             inside = true
             continue
@@ -101,7 +106,7 @@ priv fn hlsl_of(msl: str) -> str {
             continue
         }
         if line.starts_with("static_assert(__builtin_offsetof(Params, ") {
-            let name = line[41..line.find(")") ?? line.len()].clone()
+            let name = line[41..line.find(")") ?? line.len()]
             let at = std.num.parse_u64(line[(line.find("== ") ?? 0) + 3..line.find(", \"") ?? line.len()]) ?? 0
             for t in types { if t.1 == name { out.push("  ${t.0} pp_$name : packoffset(c${at / 16}.${["x", "y", "z", "w"][at / 4 % 4]});\n") } }
             continue
@@ -114,23 +119,27 @@ priv fn hlsl_of(msl: str) -> str {
             continue
         }
         // "(void)v23;" says that a name isn't used; there it is no statement.
-        if line.trim().starts_with("(void)") { continue }
+        if line.trim_start_view().starts_with("(void)") { continue }
         if within == 1 || within == 3 {
-            body.push(if line.starts_with("constant ") { "static const ${line[9..line.len()]}" } else { line.clone() })
+            if line.starts_with("constant ") { body.push("static const "); body.push(line[9..line.len()]) } else { body.push(line) }
             body.push("\n")
         }
     }
     out.push("};\n")
-    for w in HLSL_WORDS { body = body.replace(w.0, w.1) }
-    for t in ["uint", "int", "float"] { for n in ["", "2", "3", "4"] { body = body.replace("as_type<$t$n>(", "as$t(") } }
-    body = body.replace("fmin(", "min(").replace("fmax(", "max(").replace("  for (int", "  [loop] for (int")
+    for w in HLSL_WORDS { if body.contains(w.0) { body = body.replace(w.0, w.1) } }
+    if body.contains("as_type<") {
+        for t in ["uint", "int", "float"] { for n in ["", "2", "3", "4"] { body = body.replace("as_type<$t$n>(", "as$t(") } }
+    }
+    if body.contains("fmin(") { body = body.replace("fmin(", "min(") }
+    if body.contains("fmax(") { body = body.replace("fmax(", "max(") }
+    if body.contains("  for (int") { body = body.replace("  for (int", "  [loop] for (int") }
     out.push(cast_up(body))
     out
 }
 
 /// `float3(x)` of one value is a cast there: `((float3)(x))`.
 priv fn cast_up(s: str) -> str {
-    let out: str = ""
+    let out = std.text.with_capacity(s.len() + 24)
     let done: u64 = 0
     let i: u64 = 0
     while i < s.len() {

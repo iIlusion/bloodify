@@ -11,7 +11,27 @@ if (-not $nsis) { throw 'NSIS 3 is missing.' }
 
 $to = 'out\release'; $name = "Bloodify-$version-windows-x86_64"
 New-Item -ItemType Directory -Force $to | Out-Null
-Compress-Archive -Force out\Bloodify "$to\$name.zip"
+# Standard Deflate, with more time spent finding matches when 7-Zip is available.
+# Always start with an empty archive, so files removed by an upgrade stay removed.
+$zip = Get-Command 7z.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($zip) {
+    $temp = Join-Path (Resolve-Path -LiteralPath $to).Path ([IO.Path]::GetRandomFileName() + '.zip')
+    try {
+        # Match Compress-Archive's root, including on versions that retain "out".
+        Push-Location -LiteralPath out
+        try {
+            & $zip.Source a -tzip -mm=Deflate -mx=9 -mpass=15 -mfb=258 -mtc=off $temp Bloodify | Out-Null
+            if ($LASTEXITCODE) { throw '7-Zip could not create the package.' }
+        } finally {
+            Pop-Location
+        }
+        Move-Item -LiteralPath $temp -Destination "$to\$name.zip" -Force
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+    }
+} else {
+    Compress-Archive -Force out\Bloodify "$to\$name.zip"
+}
 & $nsis /V2 /WX /INPUTCHARSET UTF8 "/DVERSION=$version" app\bloodify\win\setup.nsi
 if ($LASTEXITCODE) { exit 1 }
 foreach ($f in "$name.zip", "$name-setup.exe") {

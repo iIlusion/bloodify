@@ -21,47 +21,146 @@ pub struct Song {
 
 pub fn Song.is_local(s: Song) -> bool { s.uri.starts_with("file:") }
 
+// A bit for each issued number. The position in all is the start of the
+// group plus the number of surviving songs before that bit.
+@derive(Copy)
+priv struct SongGroup { first: u64, live: u64 }
+
 pub struct Songs {
+    /// Live songs, in their original order.
     priv all: Vec<Song> = []
-    /// Their places, by the number made of their address.
+    /// Address to stable song number.
     priv at: Map<u64, u32> = Map.new()
-    /// How many of them are not forgotten.
-    priv known: u64 = 0
+    /// Until the first eviction the stable numbers index all directly.
+    priv groups: Vec<SongGroup> = []
+    priv forgotten: u64 = 0
+    priv empty: Song = Song { uri: "" }
+}
+
+priv fn Songs.slot(t: Songs, n: u32) -> u32 {
+    if t.groups.is_empty() { return n }
+    let group = t.groups[n.to_u64() / 64]
+    let bit = 1u64 << (n.to_u64() % 64)
+    if (group.live & bit) == 0 { return std.u32.MAX }
+    (group.first + (group.live & (bit - 1)).popcount()).to_u32()
 }
 
 /// Keeps `s`, in place of what was known of it, and answers its number.
 pub fn Songs.put(mut t: Songs, move s: Song) -> u32 {
-    if t.at.get_cloned(number_of(s.uri)) is .Some(had) {
-        t.all[had.to_u64()] = s
+    let key = std.Hash.hash(s.uri)
+    if t.at.get_cloned(key) is .Some(had) {
+        let i = t.slot(had)
+        t.all[i.to_u64()] = s
         return had
     }
-    let n = t.all.len().to_u32()
-    t.at.insert(number_of(s.uri), n)
+    let n = t.len().to_u32()
+    if !t.groups.is_empty() {
+        let i = n.to_u64() / 64
+        if i == t.groups.len() { t.groups.push(SongGroup { first: t.all.len(), live: 0 }) }
+        t.groups[i].live = t.groups[i].live | (1u64 << (n.to_u64() % 64))
+    }
+    t.at.insert(key, n)
     t.all.push(s)
-    t.known += 1
     n
 }
 
-pub fn Songs.known(t: Songs) -> u64 { t.known }
-
-/// Lets go of all but `used`, and answers the addresses of the rest. Their numbers are not given to others, so whoever
-/// still holds one finds a song without a name, and never another song.
-pub fn Songs.keep(mut t: Songs, used: Set<u32>) -> Vec<str> {
-    let gone: Vec<str> = []
-    for i in 0..t.all.len() {
-        if t.all[i].uri.is_empty() || used.contains(i.to_u32()) { continue }
-        let uri = t.all[i].uri.clone()
-        let _ = t.at.remove(number_of(uri))
-        t.all[i] = Song { uri: "" }
-        gone.push(uri)
+/// Move a whole batch into the table, returning the stable number of each entry.
+pub fn Songs.put_all(mut t: Songs, move songs: Vec<Song>) -> Vec<u32> {
+    let at: Vec<u32> = Vec.with_capacity(songs.len())
+    if t.len() == 0 {
+        // The first batch is already in order. Adopt its storage and close
+        // up any repeats, keeping the first number and the latest metadata.
+        t.at.reserve(songs.len())
+        let count: u64 = 0
+        for i in 0..songs.len() {
+            let key = std.Hash.hash(songs[i].uri)
+            let n = if t.at.get_cloned(key) is .Some(had) { had } else {
+                let next = count.to_u32()
+                t.at.insert(key, next)
+                count += 1
+                next
+            }
+            if n.to_u64() != i {
+                let song = std.mem.replace(mut songs[i], Song { uri: "" })
+                songs[n.to_u64()] = move song
+            }
+            at.push(n)
+        }
+        songs.truncate(count)
+        t.all = move songs
+        return at
     }
-    t.known -= gone.len()
+    if t.all.is_empty() { t.all.reserve(songs.len()); t.at.reserve(songs.len()) }
+    for song in move songs { at.push(t.put(move song)) }
+    at
+}
+
+pub fn Songs.known(t: Songs) -> u64 { t.all.len() }
+pub fn Songs.len(t: Songs) -> u64 { t.all.len() + t.forgotten }
+
+/// Release unreferenced songs, keeping the numbers used by the UI and the player.
+pub fn Songs.keep(mut t: Songs, used: Set<u32>) -> Vec<str> {
+    let n = t.len()
+    let drop = if used.len() < t.all.len() { t.all.len() - used.len() } else { 0 }
+    let gone: Vec<str> = Vec.with_capacity(drop)
+    // When keeping less than half, rebuilding the smaller index is cheaper
+    // than deleting most of the keys and keeping the old allocation.
+    let rebuild = drop > used.len()
+    let kept: Vec<Song> = []
+    if rebuild { t.at = Map.with_capacity(used.len()); kept.reserve(used.len()) }
+    // Read in ascending ID order, overwriting only positions already read.
+    // Each new group refers to the compacted array, even if the group is empty.
+    let first_pass = t.groups.is_empty()
+    if first_pass { t.groups.reserve((n + 63) / 64) }
+    let read: u64 = 0
+    let write: u64 = 0
+    for i in 0..((n + 63) / 64) {
+        let start = i * 64
+        let live = if first_pass { std.u64.MAX >> (64 - std.num.min(64u64, n - start)) } else { t.groups[i].live }
+        let next = SongGroup { first: write, live: 0 }
+        while live != 0 {
+            let bit = live.trailing_zeros()
+            let id = (start + bit).to_u32()
+            live = live & (live - 1)
+            if !t.all[read].uri.is_empty() && !used.contains(id) {
+                let song = std.mem.replace(mut t.all[read], Song { uri: "" })
+                if !rebuild { let _ = t.at.remove(std.Hash.hash(song.uri)) }
+                gone.push(song.uri)
+            } else {
+                next.live = next.live | (1u64 << bit)
+                if rebuild {
+                    t.at.insert(std.Hash.hash(t.all[read].uri), id)
+                    kept.push(std.mem.replace(mut t.all[read], Song { uri: "" }))
+                } else if read != write {
+                    let song = std.mem.replace(mut t.all[read], Song { uri: "" })
+                    t.all[write] = move song
+                }
+                write += 1
+            }
+            read += 1
+        }
+        if first_pass { t.groups.push(next) } else { t.groups[i] = next }
+    }
+    if first_pass && gone.is_empty() { t.groups = [] }
+    t.forgotten = n - write
+    if rebuild { t.all = move kept; return gone }
+    t.all.truncate(write)
+    // Reuse the room for the next few lists, unless most of it is empty.
+    if gone.len() > write {
+        let old = std.mem.replace(mut t.all, Vec.with_capacity(write))
+        for song in move old { t.all.push(move song) }
+    }
     gone
 }
 
-pub fn Songs.get(t: Songs, n: u32) -> view Song from { t } { t.all[n.to_u64()] }
-pub fn Songs.find(t: Songs, uri: str) -> Option<u32> { t.at.get_cloned(number_of(uri)) }
-pub fn Songs.len(t: Songs) -> u64 { t.all.len() }
+pub fn Songs.get(t: Songs, n: u32) -> view Song from { t } {
+    let slot = t.slot(n)
+    if slot == std.u32.MAX { return t.empty }
+    t.all[slot.to_u64()]
+}
+
+fn Songs.present(t: Songs) -> [Song] { t.all.view_of() }
+pub fn Songs.find(t: Songs, uri: str) -> Option<u32> { t.at.get_cloned(std.Hash.hash(uri)) }
 
 /// One row of a list. `mark` is what tells it from another row with the same song.
 @derive(Eq, std.Json, bind.Pack)

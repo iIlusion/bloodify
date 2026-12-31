@@ -6,7 +6,7 @@ Package {
         symbols: ["bm_*"]
         windows: Link {
             c_sources: ["win/win.c"]
-            c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS"]
+            c_flags: ["-std=c23", "-Oz", "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS"]
             libs: ["winhttp", "crypt32"]
         }
         macos: Link {

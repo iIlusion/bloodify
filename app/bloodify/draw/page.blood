@@ -26,8 +26,10 @@ fn State.light_before(s: State, look: Look) -> ui.Color {
 fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
     let w = s.main_w()
     let h = s.main_h()
-    let off = std.f32.min(s.off(), s.most())
     let page = s.page()
+    let height = page.height()
+    let offset = s.off()
+    let off = std.f32.min(offset, std.f32.max(height - h, 0.0))
     let light = s.light(look)
     v.stack("main", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
         // The light falls from the top and goes with the page.
@@ -45,6 +47,15 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
             }
         }
         let sp = page.span(off, h)
+        // Skip entire rows behind the opaque header. Keep a pixel for rounding
+        // at fractional zoom and leave the original positions and keys intact.
+        if s.rolling && sp.first >= 2 && sp.first < 2 + page.rows && s.place is .List(_) && off >= s.sticks_at() + 54.0 {
+            let hidden = s.over_h() - 1.0
+            while sp.first + 1 < sp.end && sp.first < 2 + page.rows && sp.top + ROW <= hidden {
+                sp.first += 1
+                sp.top += ROW
+            }
+        }
         let at = ui.ListAt { first: sp.first, end: sp.end, anchor: sp.first, top: sp.top, sticky: .None, count: page.blocks() }
         v.list("page", ui.Box { h: .Fill }, at) { v =>
             for b in sp.first..sp.end {
@@ -67,14 +78,14 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
                         // Only this row's own cover counts: others come all the time while one rolls.
                         let n = if s.place is .Search { s.found.songs[i] } else if s.row(i) is .Some(r) { r.song } else { 0 }
                         let its = look.covers.get(s.lib.songs.get(n).cover, false)
-                        if v.begin_memo_prefixed("song", i, stamp([s.roll, s.stirs, s.lib.rev, s.playing, if s.play.on { 1 } else { 0 }, bits(w), n.to_u64(), if its.is_none() { 0 } else { 1 }])) is .Some(g) {
+                        if v.begin_memo_prefixed("song", i, stamp([s.roll, s.stirs, s.lib.rev, s.playing, if s.play.on { 1 } else { 0 }, bits(w), n.to_u64(), its.raw.to_u64()])) is .Some(g) {
                             draw_song(mut v, look, s, i, w)
                             v.end_memo(move g)
                         }
                     }
-                } else if b < 2 + page.rows + page.shelves.len() {
+                } else if b + 1 < page.blocks() {
                     let k = b - 2 - page.rows
-                    v.col_at("shelf", k, ui.Box { h: px(page.shelves[k]), pad: ui.Insets.xy(32.0, 0.0) }) { v =>
+                    v.col_at("shelf", k, ui.Box { h: px(page.shelf_h(k)), pad: ui.Insets.xy(32.0, 0.0) }) { v =>
                         match s.place {
                             .Home => draw_shelf(mut v, look, s, s.home[k], !s.home[k].uri.is_empty())
                             .Search => if s.found_shelf() is .Some(x) { draw_cards(mut v, look, s, x, k * cards(s.inner_w()).0) } else { draw_shelf(mut v, look, s, s.found.shelves[k], true) }
@@ -92,7 +103,7 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
                 } else {
                     // More of what was found is on its way.
                     if s.place is .Search && s.found.coming && !s.find_only.is_empty() {
-                        v.col("more", ui.Box { h: px(page.end), align: .Center, justify: .Center }) { v => spinner(mut v, "s", 36.0, ink(BLOOD)) }
+                        v.col("more", ui.Box { h: px(page.end), align: .Center, justify: .Center }) { v => spinner(mut v, s, "s", 36.0, ink(BLOOD)) }
                     } else { v.spacer("end", .Fill, px(page.end)) }
                 }
             }
@@ -113,14 +124,14 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
         }
         if s.asking { draw_asked(mut v, s) }
         draw_top(mut v, look, s, off, light)
-        draw_scrollbar(mut v, s)
+        draw_scrollbar(mut v, s, height, offset)
     }
 }
 
 /// Where in a long page this is; it shows while the pointer is over the page, or it rolls. It can be pulled, and a press beside
 /// it brings it there.
-fn draw_scrollbar(mut v: ui.View<Msg>, s: State) {
-    let .Some((y, size)) = s.bar_at() else { return }
+fn draw_scrollbar(mut v: ui.View<Msg>, s: State, height: f32, offset: f32) {
+    let .Some((y, size)) = s.bar_for(height, offset) else { return }
     let held = s.bar is .Some(_)
     if !(s.rolling || held || v.hover_within(v.scope_id())) { return }
     v.row("bar", ui.Box { h: .Fill, justify: .End, style: v.style(ui.Style { blocks_input: false }) }) { v =>
@@ -221,7 +232,7 @@ fn draw_hero(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             v.col("bad", ui.Box { h: .Fill, justify: .Center }) { v => nothing(mut v, s.way(), "n", "exclamationmark.circle", s.no_list_why) { v => pill(mut v, "again", "Try again", "", false, .Retry) } }
             return
         }
-        v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => spinner(mut v, "s", 48.0, ink(BLOOD)) }
+        v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => spinner(mut v, s, "s", 48.0, ink(BLOOD)) }
     }
 }
 
@@ -258,7 +269,7 @@ fn draw_head(mut v: ui.View<Msg>, look: Look, s: State, w: f32, l: List, early: 
                 } }
             }
         }
-        if early { v.row("wait", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { v => spinner(mut v, "s", 48.0, ink(BLOOD)) } } else { v.row("deeds", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { v =>
+        if early { v.row("wait", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { v => spinner(mut v, s, "s", 48.0, ink(BLOOD)) } } else { v.row("deeds", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { v =>
             round_play(mut v, look, "play", s, l.uri, 54.0)
             v.spacer("s", px(4.0), px(1.0))
             let mixed = s.shuffled.contains(l.uri)

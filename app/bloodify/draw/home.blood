@@ -20,7 +20,7 @@ fn draw_home_head(mut v: ui.View<Msg>, look: Look, s: State) {
             } else if s.offline {
                 nothing(mut v, s.way(), "off", "wifi.slash", on_pc("No connection to Spotify. The songs on this Mac play all the same.")) { v => pill(mut v, "local", on_pc("On This Mac"), "", false, .Go(.List(LOCAL))) }
             } else {
-                v.col("wait", ui.Box { h: px(260.0), align: .Center, justify: .Center }) { v => spinner(mut v, "s", 48.0, ink(BLOOD)) }
+                v.col("wait", ui.Box { h: px(260.0), align: .Center, justify: .Center }) { v => spinner(mut v, s, "s", 48.0, ink(BLOOD)) }
             }
             return
         }
@@ -63,7 +63,7 @@ fn draw_ask(mut v: ui.View<Msg>, s: State) {
     let hot = !s.rolling && v.hover_within(v.scope_id().child("ask"))
     v.stack("ask", ui.Box { w: px(s.ask_w()), h: px(38.0) }) { v =>
         v.row("field", ui.Box { h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x000000, 0.42)), border_w: 1.0, border: .Some(white(if s.asking || here { 0.26 } else if hot { 0.16 } else { 0.05 })) }) }) { v =>
-            if here && s.found.busy { spinner(mut v, "w", 20.0, ink(BLOOD)) } else { symbol(mut v, s.way(), "i", "magnifyingglass", 20.0, 14.0, 2, ink(DIM)) }
+            if here && s.found.busy { spinner(mut v, s, "w", 20.0, ink(BLOOD)) } else { symbol(mut v, s.way(), "i", "magnifyingglass", 20.0, 14.0, 2, ink(DIM)) }
             v.field("q", "Search", q, ui.FieldSpec { h: px(34.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 0.0, color: .Some(ink(TEXT)), caret_ink: .Some(ink(BRIGHT)), pad: in_field(6.0, 34.0, 15.5), font: font_of(q, ui.Font.sized(15.5, MEDIUM)) }) }) { move t => .Query(t) }
             if s.asking {
                 v.on_key(.Down, ui.Mods {}, .AskedMove(true))

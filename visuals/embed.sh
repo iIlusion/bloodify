@@ -1,6 +1,14 @@
 #!/bin/sh
 # Writes looks.blood from the files in looks/: Blood cannot take a file into a program by itself yet.
 cd "$(dirname "$0")" || exit 1
+# Keep annotations and line numbers for controls and diagnostics.
+# Leave the indentation in the editable sources.
+embedded() {
+  awk '
+    /^[[:space:]]*\/\/[[:space:]]*@/ { print; next }
+    { sub(/^[[:space:]]+/, ""); print }
+  ' "$1"
+}
 {
   echo 'namespace visuals'
   echo
@@ -13,7 +21,7 @@ cd "$(dirname "$0")" || exit 1
   printf 'pub const STARTER: str = r#"'; cat looks/starter.wgsl; echo '"#'
   for id in light-show melt tunnel blocks minimal; do
     [ -f "looks/$id.wgsl" ] || continue
-    echo; printf 'priv const %s: str = r#"' "$(echo $id | tr 'a-z-' 'A-Z_')"; cat "looks/$id.wgsl"; echo '"#'
+    echo; printf 'priv const %s: str = r#"' "$(echo $id | tr 'a-z-' 'A-Z_')"; embedded "looks/$id.wgsl"; echo '"#'
   done
   echo
   echo '/// The visuals that come with the library.'
@@ -27,7 +35,11 @@ cd "$(dirname "$0")" || exit 1
   echo
   echo '/// The text of one of them.'
   echo 'pub fn built_in(id: str) -> Option<str> {'
-  echo '    for l in looks() { if l.id == id { return .Some(l.source.clone()) } }'
-  echo '    .None'
+  echo '    match id {'
+  for id in light-show melt tunnel blocks minimal; do
+    [ -f "looks/$id.wgsl" ] && echo "        \"$id\" => .Some($(echo $id | tr 'a-z-' 'A-Z_'))"
+  done
+  echo '        _ => .None'
+  echo '    }'
   echo '}'
 } > looks.blood

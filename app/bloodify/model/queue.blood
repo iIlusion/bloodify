@@ -62,6 +62,11 @@ priv fn Queue.mix(mut q: Queue, mut xs: Vec<Entry>) {
 
 /// Starts `songs`, a list called `name`, at its row `at`. What the person put in line stays.
 pub fn Queue.start(mut q: Queue, from: str, name: str, songs: Vec<u32>, at: Option<u64>) {
+    q.start_with(from, name, songs.clone(), at)
+}
+
+/// Keep the context the caller just built, without copying it a second time.
+fn Queue.start_with(mut q: Queue, from: str, name: str, move songs: Vec<u32>, at: Option<u64>) {
     if songs.is_empty() { return }
     q.leave()
     // Their rows are those of the list before.
@@ -71,10 +76,16 @@ pub fn Queue.start(mut q: Queue, from: str, name: str, songs: Vec<u32>, at: Opti
     } }
     q.from = from.clone()
     q.from_name = name.clone()
-    q.context = songs.clone()
     let first = if at is .Some(i) && i < songs.len() { i } else if q.shuffle { q.dice(songs.len()) } else { 0 }
+    q.context = songs
+    q.begin_at(first)
+}
+
+/// Also used to resume a saved context after a crash. The person's queue stays put.
+fn Queue.begin_at(mut q: Queue, first: u64) {
+    let song = q.context[first]
     q.begun = first
-    q.now = .Some(q.entry(songs[first], first, false))
+    q.now = .Some(q.entry(song, first, false))
     q.deal()
 }
 
@@ -84,15 +95,12 @@ pub fn Queue.list_name(q: Queue) -> str { if q.from.contains(":") { q.from_name.
 /// Lines up the context after the song playing now.
 priv fn Queue.deal(mut q: Queue) {
     let at: Option<u64> = if q.now is .Some(e) && !e.mine && !e.extra { q.row_of(e) } else { q.last_place() }
-    let next: Vec<Entry> = []
-    for i in 0..q.context.len() {
+    // A list in order continues after this row, or where it was started.
+    let first = if q.shuffle { 0u64 } else if at is .Some(a) { a + 1 } else { std.num.min(q.begun, q.context.len()) }
+    let next: Vec<Entry> = Vec.with_capacity(q.context.len() - first)
+    for i in first..q.context.len() {
+        if at == .Some(i) { continue }
         let song = q.context[i]
-        if at is .Some(a) {
-            if i == a || i < a && !q.shuffle { continue }
-        } else if i < q.begun && !q.shuffle {
-            // Back before this list began: it goes on where it was started.
-            continue
-        }
         next.push(q.entry(song, i, false))
     }
     if q.shuffle { q.mix(mut next) }
@@ -141,7 +149,9 @@ pub fn Queue.next(mut q: Queue, asked: bool) -> Option<Entry> {
 
 /// The whole list once more.
 priv fn Queue.again(mut q: Queue) {
-    let next: Vec<Entry> = []
+    let next = std.mem.replace(mut q.rest, [])
+    next.clear()
+    next.reserve(q.context.len())
     for i in 0..q.context.len() {
         let song = q.context[i]
         next.push(q.entry(song, i, false))
@@ -245,8 +255,8 @@ pub fn Queue.move_to(mut q: Queue, keys: Vec<u64>, to: Option<u64>) {
     if to is .Some(k) { for e in q.rest { if e.key == k { in_rest = true } } }
     q.remove(keys)
     for m in mut moved { m.mine = !in_rest }
-    let old = if in_rest { q.rest.clone() } else { q.mine.clone() }
-    let out: Vec<Entry> = []
+    let old = if in_rest { std.mem.replace(mut q.rest, []) } else { std.mem.replace(mut q.mine, []) }
+    let out: Vec<Entry> = Vec.with_capacity(old.len() + moved.len())
     let put = false
     for e in old {
         if to == .Some(e.key) {
@@ -271,9 +281,10 @@ pub fn Queue.wants_extras(q: Queue) -> bool { q.shuffle && q.smart && q.rest.len
 /// Mixes songs that aren't in the list into what is left of it.
 pub fn Queue.blend(mut q: Queue, songs: Vec<u32>) {
     let new = [n for n in songs if !q.context.contains(n)]
-    let out: Vec<Entry> = []
+    if new.is_empty() || q.rest.len() < OWN_BETWEEN { return }
+    let old = std.mem.replace(mut q.rest, [])
+    let out: Vec<Entry> = Vec.with_capacity(old.len() + std.num.min(new.len(), old.len() / OWN_BETWEEN))
     let k: u64 = 0
-    let old = q.rest.clone()
     for i in 0..old.len() {
         out.push(old[i])
         if (i + 1) % OWN_BETWEEN == 0 && k < new.len() {

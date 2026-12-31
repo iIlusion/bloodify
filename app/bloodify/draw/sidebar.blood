@@ -187,7 +187,7 @@ fn draw_thing(mut v: ui.View<Msg>, look: Look, s: State, k: u64, c: Cells, small
 /// The picture of a thing of the library; a folder and the songs of this Mac have a sign.
 fn draw_face(mut v: ui.View<Msg>, look: Look, x: Side, size: f32, radius: f32) {
     if !x.folder && x.uri != LOCAL {
-        cover(mut v, look, "c", if x.made { look.covers.steady(x.uri, x.cover, size > 128.0) } else { x.cover.clone() }, x.name, size, if sort_of(x.uri) is .Artist { size * 0.5 } else { radius })
+        playlist_cover(mut v, look, x.uri, x.cover, x.name, size, if sort_of(x.uri) is .Artist { size * 0.5 } else { radius })
         return
     }
     v.col("c", ui.Box { w: px(size), h: px(size), align: .Center, justify: .Center, style: v.style(ui.Style { radius, bg: .Some(ink(0x211a1b)) }) }) { v =>

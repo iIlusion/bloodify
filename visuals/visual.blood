@@ -11,13 +11,20 @@ pub struct Problem {
     pub fix: str = ""
 }
 
+priv struct Inputs {
+    blurs: bool = false
+    keeps: bool = false
+    floats: u64 = 0
+}
+
 pub struct Visual {
-    priv shader: shader.Shader
+    priv schema: shader.Schema
+    priv bound: Vec<u8>
+    priv signal_at: u64 = 0
     priv wgsl: str
     priv msl: str
     priv sounds: Vec<u64>
-    priv blurs: bool
-    priv keeps: bool
+    priv inputs: Inputs
     priv crisp: bool
 }
 
@@ -158,28 +165,27 @@ fn noise(p: vec2u, n: u32) -> f32 {
 "
 
 /// Reads a visual. The first thing wrong with it comes back with its line.
-pub fn Visual.read(source: str) -> Visual fails { Problem } {
-    let text = try { with_sound(source)? } catch {
+/// Metal and Direct3D use only the MSL translation. Page exporters need WGSL as well.
+pub fn Visual.read(source: str, web: bool = true) -> Visual fails { Problem } {
+    let inputs = Inputs {}
+    let text = try { with_sound(source, mut inputs)? } catch {
         shader.Error { msg, line } => fail Problem { line, what: msg }
         p => fail p
     }
     let made = try { shader.load_source("visual", text)? } catch { e => fail explain(e, source) }
     let msl = try { made.msl()? } catch { e => fail explain(e, source) }
     heavy(made.wgsl())?
-    let sounds: Vec<u64> = []
+    let sounds: Vec<u64> = Vec.with_capacity(SIGNALS.len())
     for name in SIGNALS {
         let .Some(i) = made.schema().find("sound_$name") else { fail Problem { line: 0, what: "the signal `$name` got lost" } }
         sounds.push(i)
     }
-    let wgsl: str = made.wgsl().to_owned()
-    for i in 0..OURS.len() {
-        wgsl = put_true(wgsl, 70001 + i, WGSL_TRUE[i])
-        msl = put_true(msl, 70001 + i, MSL_TRUE[i])
-    }
-    wgsl.push(WGSL_AFTER)
-    msl = msl.replace("  float pad0;\n};\nstatic_assert(sizeof(Frame) == 32, \"\");\n", MSL_FRAME)
+    let wgsl = if web { put_true(made.wgsl(), WGSL_TRUE) } else { "" }
+    msl = put_true(msl, MSL_TRUE, true)
+    if web { wgsl.push(WGSL_AFTER) }
     msl.push(msl_entry(msl))
-    Visual { shader: move made, wgsl, msl, sounds, blurs: source.contains("glow("), keeps: source.contains("glow(") || source.contains("last("), crisp: source.contains("// @crisp") }
+    // Release the parsed program once both translations and their layout are known.
+    Visual { schema: made.schema().to_owned(), bound: [], wgsl, msl, sounds, inputs, crisp: source.contains("// @crisp") }
 }
 
 /// The most work one pixel may ask for, loops counted once: words of the program that run, by a rough count. Loops are
@@ -199,7 +205,7 @@ pub fn work_of(wgsl: str) -> u64 {
     let toks = shader.lex(wgsl) catch { shader.Error { .. } => return 0 }
     let names: Vec<str> = []
     let own: Vec<u64> = []
-    let calls: Vec<Vec<str>> = []
+    let calls: Vec<Vec<u64>> = []
     let i: u64 = 0
     while i + 1 < toks.len() {
         if !(toks[i].kind == shader.T_IDENT && wgsl[toks[i].a..toks[i].b] == "fn") {
@@ -210,7 +216,7 @@ pub fn work_of(wgsl: str) -> u64 {
         while i < toks.len() && wgsl[toks[i].a..toks[i].b] != "{" { i += 1 }
         let depth: u64 = 0
         let words: u64 = 0
-        let called: Vec<str> = []
+        let called: Vec<u64> = []
         while i < toks.len() {
             let w = wgsl[toks[i].a..toks[i].b]
             if w == "{" { depth += 1 } else if w == "}" {
@@ -218,13 +224,23 @@ pub fn work_of(wgsl: str) -> u64 {
                 if depth == 0 { break }
             }
             words += 1
-            if toks[i].kind == shader.T_IDENT && i + 1 < toks.len() && wgsl[toks[i + 1].a..toks[i + 1].b] == "(" { called.push(w.clone()) }
+            if toks[i].kind == shader.T_IDENT && i + 1 < toks.len() && wgsl[toks[i + 1].a..toks[i + 1].b] == "(" { called.push(i) }
             i += 1
         }
-        let name = names[names.len() - 1].clone()
+        let name = names[names.len() - 1]
         // A blurred look at the last picture is nine looks.
         own.push(words + if name == "glow" { 300 } else if name == "last" { 30 } else if among(OURS, name) { 80 } else { 0 })
         calls.push(called)
+    }
+    // Resolve calls once, after seeing forward declarations. Intrinsics and
+    // constructors have no body to add. Repeated calls still count separately.
+    for f in 0..names.len() {
+        let resolved: Vec<u64> = []
+        for k in calls[f] {
+            let name = wgsl[toks[k].a..toks[k].b]
+            for g in 0..names.len() { if names[g] == name { resolved.push(g) } }
+        }
+        calls[f] = move resolved
     }
     let all = own.clone()
     let top: u64 = 1000000000
@@ -233,11 +249,7 @@ pub fn work_of(wgsl: str) -> u64 {
         let changed: bool = false
         for f in 0..names.len() {
             let sum = own[f]
-            for c in calls[f] {
-                for g in 0..names.len() {
-                    if names[g] == c { sum = std.num.min(sum + all[g], top) }
-                }
-            }
+            for g in calls[f] { sum = std.num.min(sum + all[g], top) }
             if sum != all[f] {
                 all[f] = sum
                 changed = true
@@ -249,22 +261,38 @@ pub fn work_of(wgsl: str) -> u64 {
     0
 }
 
-/// Puts a true body where the stub with this number is.
-priv fn put_true(s: str, number: u64, body: str) -> str {
-    let mark: str = "$number"
-    let out: str = ""
-    let first: bool = true
-    for line in s.split("\n") {
-        if !first { out.push("\n") }
-        first = false
-        if line.contains(mark) {
-            let from = line.find("return") ?? 0
-            let to = line.find(";") ?? line.len() - 1
-            out.push(line[0..from])
-            out.push(body)
-            out.push(line[to + 1..line.len()])
-        } else { out.push(line) }
+/// Replace all six stub returns in one pass, leaving unrelated numeric
+/// literals and the rest of each translated module alone.
+priv fn put_true(s: str, bodies: [str], metal: bool = false) -> str {
+    let extra = if metal { MSL_FRAME.len() + 1024 } else { WGSL_AFTER.len() + 512 }
+    let out = std.text.with_capacity(s.len() + extra)
+    let done: u64 = 0
+    // The translator emits Frame before the functions. Expand the header
+    // in this same buffer, leaving room for the additional entry point.
+    if metal {
+        let pad: str = "  float pad0;\n};\nstatic_assert(sizeof(Frame) == 32, \"\");\n"
+        let start = s.find(pad) ?? s.len()
+        if start < s.len() {
+            out.push(s[0..start])
+            out.push(MSL_FRAME)
+            done = start + pad.len()
+        }
     }
+    let scan = done
+    while scan < s.len() {
+        let mark = s.find_from("7000", scan) ?? break
+        scan = mark + 4
+        if scan >= s.len() || s.byte(scan) < '1' || s.byte(scan) > '6' { continue }
+        let a = s[done..mark].rfind("return ") ?? continue
+        let start = done + a
+        if !s[start..mark].contains(".pad0") || s[start..mark].contains(";") { continue }
+        let end = s.find_from(";", scan) ?? break
+        out.push(s[done..start])
+        out.push(bodies[s.byte(scan).to_u64() - 49])
+        done = end + 1
+        scan = done
+    }
+    out.push(s[done..s.len()])
     out
 }
 
@@ -288,12 +316,13 @@ priv fn fields_text() -> str {
 }
 
 /// `sound.bass` becomes a hidden field of `Params`, on the same line, so that lines keep their numbers.
-priv fn with_sound(source: str) -> str fails { shader.Error, Problem } {
+priv fn with_sound(source: str, mut inputs: Inputs) -> str fails { shader.Error, Problem } {
     let toks = shader.lex(source)?
-    let out: str = ""
-    let done: u64 = 0
-    let fields: str = " "
+    let fields = std.text.with_capacity(SIGNALS.len() * 24)
+    fields.push(" ")
     for name in SIGNALS { fields.push("sound_$name: f32, ") }
+    let done: u64 = 0
+    let out = std.text.with_capacity(source.len() + fields.len() + STUBS.len() + 256)
     let had_params: bool = false
     for i in 0..toks.len() {
         let t = toks[i]
@@ -301,6 +330,18 @@ priv fn with_sound(source: str) -> str fails { shader.Error, Problem } {
         let word = source[t.a..t.b]
         let next: str = if i + 1 < toks.len() { source[toks[i + 1].a..toks[i + 1].b] } else { "" }
         let before: str = if i > 0 { source[toks[i - 1].a..toks[i - 1].b] } else { "" }
+        // Only calls count. Whitespace and comments between the name and its
+        // parenthesis are legal, and examples in comments do not read the GPU.
+        if next == "(" {
+            match word {
+                "glow" => { inputs.blurs = true; inputs.keeps = true }
+                "last" => { inputs.keeps = true }
+                "past" => { inputs.floats = PACKED }
+                "wave" | "waves" => { inputs.floats = std.num.max(inputs.floats, BANDS + POINTS * 2) }
+                "spectrum" => { inputs.floats = std.num.max(inputs.floats, BANDS) }
+                _ => {}
+            }
+        }
         if word == "sound" && next == "." && before != "." && i + 2 < toks.len() {
             let name = source[toks[i + 2].a..toks[i + 2].b]
             if !among(SIGNALS, name) {
@@ -330,7 +371,12 @@ priv fn with_sound(source: str) -> str fails { shader.Error, Problem } {
         }
     }
     out.push(source[done..source.len()])
-    if !had_params { out.push("\nstruct Params {$fields}\n") }
+    if !had_params {
+        // Sound references in the first function already need the declaration.
+        // Keep the leading metadata and the original line numbers.
+        let start = if toks.is_empty() { 0 } else { toks[0].a }
+        out = "${out[0..start]}struct Params {$fields} ${out[start..out.len()]}"
+    }
     out.push(STUBS)
     out
 }
@@ -363,8 +409,8 @@ priv fn explain(e: shader.Error, source: str) -> Problem {
     Problem { line: if e.line > lines { 0 } else { e.line }, what: m, fix }
 }
 
-pub fn Visual.name(v: Visual) -> str { v.shader.schema().meta.name.clone() }
-pub fn Visual.about(v: Visual) -> str { v.shader.schema().meta.about.clone() }
+pub fn Visual.name(v: Visual) -> str { v.schema.meta.name.clone() }
+pub fn Visual.about(v: Visual) -> str { v.schema.meta.about.clone() }
 
 /// The whole WGSL module: `shader_vs`, `vis_fs`; bindings 0 frame, 1 params, 2 what the ear packs, 3 the last picture,
 /// 4 a smooth sampler.
@@ -373,33 +419,89 @@ pub fn Visual.wgsl(v: Visual) -> view str from { v } { v.wgsl }
 /// The same for Metal: `shader_vs`, `vis_fs`; buffers 0 (`pack_frame`, then the last picture and what the ear packs) and 1.
 pub fn Visual.msl(v: Visual) -> view str from { v } { v.msl }
 
+/// The bundled files put Params first. Listing their controls needn't compile
+/// each body for every graphics backend. Rendering still uses Visual.read.
+pub fn built_controls(source: str) -> shader.Schema fails { shader.Error } {
+    let last = source.find("}") ?? source.len()
+    let end = std.num.min(last + 1, source.len())
+    let header = std.text.with_capacity(end + 64)
+    header.push(source[0..end])
+    // shader.parse requires an entry point, even for reflection alone.
+    header.push("\nfn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f(0.0); }")
+    shader.derive_schema(header, shader.parse(header)?, 0)?
+}
+
 /// Its sliders, colours and switches, without the signals.
 pub fn Visual.sliders(v: Visual) -> Vec<shader.Param> {
-    [p.clone() for p in v.shader.schema().params() if !p.name.starts_with("sound_")]
+    [p.clone() for p in v.schema.params() if !p.name.starts_with("sound_")]
 }
 
 /// The settings as bytes: what is `given` by name, `tokens` such as `--cover-1` (`cover_tokens`), and the signals.
 pub fn Visual.pack(v: Visual, given: [shader.Setting], tokens: [shader.Setting], s: Signals) -> Vec<u8> fails { Problem } {
-    let schema = v.shader.schema()
+    let values = v.bind(given, tokens)?
+    pack_signals(v.schema, v.sounds, mut values, s)
+}
+
+priv fn Visual.bind(v: Visual, given: [shader.Setting], tokens: [shader.Setting]) -> Vec<shader.V> fails { Problem } {
     // A colour can ask for one of the cover, and has its own while there is none.
-    let values = try { shader.bind_values(schema, given, tokens)? } catch { e => fail Problem { line: e.line, what: e.msg.replace("${fields_text()})", ")") } }
+    try { shader.bind_values(v.schema, given, tokens)? } catch { e => fail Problem { line: e.line, what: e.msg.replace("${fields_text()})", ")") } }
+}
+
+/// The player changes knobs and cover colours much less often than the sound.
+pub fn Visual.configure(mut v: Visual, given: [shader.Setting], tokens: [shader.Setting]) fails { Problem } {
+    let values = v.bind(given, tokens)?
+    // with_sound adds consecutive f32 fields. Ask the shader packer where they
+    // begin once, without duplicating the alignment rules for user controls.
+    if v.bound.is_empty() {
+        values[v.sounds[0]] = shader.vf1(0.0)
+        let zero = shader.pack_params(v.schema, values)
+        values[v.sounds[0]] = shader.vf1(1.0)
+        let one = shader.pack_params(v.schema, values)
+        let i: u64 = 0
+        while i < one.len() && one[i] == zero[i] { i += 1 }
+        v.signal_at = (i / 4) * 4
+        if v.signal_at + 4 * SIGNALS.len() > one.len() { fail Problem { line: 0, what: "The sound fields do not fit in Params." } }
+        v.bound = one
+        return
+    }
+    v.bound = shader.pack_params(v.schema, values)
+}
+
+pub fn Visual.current(mut v: Visual, s: Signals) -> [u8] from { v } fails { Problem } {
+    if v.bound.is_empty() { v.configure([], [])? }
     let now = s.values()
-    for i in 0..now.len() { values[v.sounds[i]] = shader.vf1(now[i]) }
+    for i in 0..now.len() { v.bound.put_u32_le(v.signal_at + 4 * i, std.f32.to_bits(now[i])) }
+    v.bound.items.view_of()
+}
+
+priv fn pack_signals(schema: shader.Schema, sounds: [u64], mut values: Vec<shader.V>, s: Signals) -> Vec<u8> {
+    let now = s.values()
+    for i in 0..now.len() { values[sounds[i]] = shader.vf1(now[i]) }
     shader.pack_params(schema, values)
 }
 
+/// Size of the packed uniform buffer, already aligned to 16 bytes.
+pub fn Visual.uniform_bytes(v: Visual) -> u64 { v.schema.size() }
+
 /// Whether it calls `glow`.
-pub fn Visual.blurs(v: Visual) -> bool { v.blurs }
+pub fn Visual.blurs(v: Visual) -> bool { v.inputs.blurs }
 /// Whether it looks at its last picture, blurred or not.
-pub fn Visual.keeps(v: Visual) -> bool { v.keeps }
+pub fn Visual.keeps(v: Visual) -> bool { v.inputs.keeps }
+
+/// Number of floats read from the start of the sound buffer, beyond the uniforms.
+pub fn Visual.audio_floats(v: Visual) -> u64 { v.inputs.floats }
 /// Made of thin lines (`// @crisp` in its file): drawn with fewer pixels than the screen has it would look broken. Where time
 /// is short it gets fewer pictures a second instead.
 pub fn Visual.crisp(v: Visual) -> bool { v.crisp }
 
 /// The first 32 bytes every visual reads as `frame.`: size, `time` in seconds, pointer, the picture's number.
+pub fn frame_values(width: u64, height: u64, time: f32, count: u64, past_part: f32) -> [f32; 8] {
+    [width.to_f32(), height.to_f32(), time, 1.0, 0.5, 0.5, (count % 4096).to_f32(), past_part]
+}
+
 pub fn pack_frame(width: u64, height: u64, time: f32, count: u64, past_part: f32) -> Vec<u8> {
-    let out = shader.pack_frame(shader.frame_values(width, height, time, 1.0, 0.5, 0.5, (count % 4096).to_f32()))
-    let bits = std.f32.to_bits(past_part)
-    for i in 0u32..4 { out[28 + i.to_u64()] = (bits >> (i * 8)).to_u8() }
+    let fs = frame_values(width, height, time, count, past_part)
+    let out: Vec<u8> = Vec.filled(32, 0u8)
+    for i in 0..fs.len() { out.put_u32_le(i * 4, std.f32.to_bits(fs[i])) }
     out
 }

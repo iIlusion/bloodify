@@ -82,6 +82,7 @@ pub linear struct Session {
     priv plan_until: u64
     /// The song that will be wanted first: its key is asked for as soon as we are signed in.
     priv first: Option<Wanted>
+    priv first_facts: Option<(Uri, i64, Option<Facts>)> = .None
     /// Whose key was asked for ahead.
     priv asked: Option<Wanted>
     /// Whether the tokens will be needed at once; their first requests, 0 for none.
@@ -172,7 +173,7 @@ pub fn Session.open(move config: Config = Config {}, first: Option<Uri> = .None,
     let s = session_new(move config, k.credential.clone(), move device, k.app.clone(), began)
     step(s, "Keychain read")
     if first is .Some(u) {
-        let facts = facts_of(s, u, quality)
+        let facts = facts_of(mut s, u, quality, true)
         if facts is .Some(f) { s.first = .Some(Wanted { song: u.id, file: f.file.id }) }
         s.hurry = if facts is .Some(f) { !looks_whole(f.file.id) } else { true }
         step(s, if facts is .None { "nothing known of the first song" } else if s.hurry { "the first song is known" } else { "the first song is on the disk" })
@@ -686,7 +687,7 @@ pub fn Session.key(mut s: Session, song: Id, file: [u8; 20]) -> [u8; 16] needs {
 /// Asks for the key of a song and for nothing else of it, and does not wait: `key_told` has the answer after a `tick`.
 pub fn Session.try_key(mut s: Session, uri: Uri) needs { World } fails { Error } {
     if s.key_given { return }
-    let o = facts_of(s, uri, .High) ?? find_song(mut s, uri, .High)?
+    let o = facts_of(mut s, uri, .High) ?? find_song(mut s, uri, .High)?
     need_line(mut s)?
     send_for_key(mut s, uri.id, o.file.id)?
     s.asked = .Some(Wanted { song: uri.id, file: o.file.id })

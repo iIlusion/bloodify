@@ -8,8 +8,8 @@ pub struct Mode {
     pub quiet: bool = false
     /// Where its files go; "" for the usual place.
     pub home: str = ""
-    /// The made-up library instead of Spotify.
-    pub pretend: bool = false
+    /// Only the demo program supplies a library of made-up songs.
+    pub pretend: Option<fn() -> State> = .None
     /// Messages to send at these milliseconds, and when to end; for `quiet`.
     pub script: Vec<(u64, Msg)> = []
     pub until_ms: u64 = 0
@@ -58,7 +58,7 @@ struct Lines {
     line: (i32, u64, u64)
     line_at: (u64, u64)
     line_until: u64 = 0
-    verse: u64 = 0
+    verse: (u64, u64)
     hands: Hands
     /// How many orders Soloist was sent: they are counted apart, as some go to both.
     solo_nth: u64 = 0
@@ -77,6 +77,7 @@ struct Lines {
     /// What Now Playing shows: the playing and whether it runs.
     shown: (u64, bool, u32)
     shown_uri: str = ""
+    art: PanelArt = PanelArt {}
     shown_at: i64 = 0
     shown_since: u64 = 0
     /// Much came in, and what it was made from is free again.
@@ -85,8 +86,20 @@ struct Lines {
     level: f32 = 0.0
 }
 
+pub bundle AppWorld = { librespot.World, librespot.MacCalls, soloist.Mac, std.sys.Process, MacAny, MacWindow, ui.WindowHost, ui.MacUnsafeHost, visuals.metal.Mtl, visuals.d3d.Gpu, visuals.linux.Gpu, sound.Mac, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+
+/// Keep the normal entry point independent of the scripted player, screenshots
+/// and diagnostics. The release build can discard those paths entirely.
+pub fn launch() -> u8 needs { AppWorld } {
+    run(false, Mode {}, { _ms, _s => true })
+}
+
 /// `each` is called in every round with the milliseconds since the start and answers whether to go on; tests use it.
-pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { librespot.World, librespot.MacCalls, soloist.Mac, std.sys.Process, MacAny, MacWindow, ui.WindowHost, ui.MacUnsafeHost, visuals.metal.Mtl, visuals.d3d.Gpu, visuals.linux.Gpu, sound.Mac, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { AppWorld } {
+    run(true, move mode, each)
+}
+
+priv fn run(controlled: bool, move mode: Mode, each: (u64, State) -> bool) -> u8 needs { AppWorld } {
     let began = std.sys.Clock.now()
     let d = dirs(mode)
     let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
@@ -95,8 +108,6 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
     defer std.sync.Channel.release(move told)
     let deck: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move deck)
-    let late: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
-    defer std.sync.Channel.release(move late)
     let library: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move library)
     let chores: std.sync.Channel<Chore> = std.sync.Channel.unbounded()
@@ -109,71 +120,96 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
     defer std.sync.Channel.release(move screen)
     let now = std.sync.Mutex.new(Now {})
     defer { let _ = std.sync.Mutex.into_inner(move now) }
-    let ring = std.sync.Mutex.new(Ring.new())
+    let ring = std.sync.Mutex.new(Ring.new(false))
     defer { let _ = std.sync.Mutex.into_inner(move ring) }
     let frame = std.sync.Mutex.new(Frame {})
     defer { let _ = std.sync.Mutex.into_inner(move frame) }
     let out: u8 = 0
 
     scope {
-        let quiet = mode.quiet
-        let t0 = fork { if mode.lag > 0 { pass_late(mode.lag, late, deck) } }
+        let quiet = controlled && mode.quiet
+        let lag = if controlled { mode.lag } else { 0 }
+        let config: view librespot.Config = mode.config
         let t1 = fork { provide { sound.Mac } { play_on(quiet, deck, library, told, now, ring) { MacAny.wake() } } }
-        // Read first: the session is opened with the song from the last time.
-        let s = State.started(d.state)
-        // Asked for before anything else, so that it is the first thing the session does.
-        if s.restored() is .Some((uri, ms)) { let _ = deck.try_send(.Prime { uri, ms }) }
-        let first = if s.restored() is .Some((uri, _)) { uri } else { "" }
-        let t2 = fork { if mode.pretend { pretend_on(library, news) { MacAny.wake() } } else { library_on(mode.config.clone(), first, library, news, deck, { url => if quiet { std.sys.Fs.write_atomic("${d.state}/browse", url) ?? {} } else { MacAny.browse(url) } }) { MacAny.wake() } } }
+        // Connect while restoring the library. Only the definitive restored state
+        // can ask the player for a song, and it always asks for it paused.
+        let last = LastChoice.read(d.state)
+        let first = last.first()
+        let demo = controlled && mode.pretend.is_some()
+        let t2 = fork { if demo { pretend_on(library, news) { MacAny.wake() } } else { library_on(config.to_owned(), first, library, news, deck, { url => if quiet { std.sys.Fs.write_atomic("${d.state}/browse", url) ?? {} } else { MacAny.browse(url) } }) { MacAny.wake() } } }
+        let s = last.open(saved_library(d.state))
+        if s.restored() is .Some((uri, ms)) {
+            let _ = deck.try_send(.Prime { uri: uri.clone(), ms })
+        }
         let t3 = fork { provide { std.tasks.PoolTasks } { work_on(d.covers, d.made_up, chores, painted, news) { MacAny.wake() } } }
         let t4 = fork { provide { std.tasks.PoolTasks } { work_on(d.covers, d.made_up, chores, painted, news) { MacAny.wake() } } }
         let t5 = fork { solo_on(quiet, soloist.Config { folder: "${d.state}/soloist", cache: "${d.cache}/soloist", entry: if quiet { "Bloodify Soloist test" } else { "Bloodify Soloist" }, testing: quiet }, solo, news, told, now, ring) { MacAny.wake() } }
         let t7 = fork { provide { visuals.metal.Mtl, visuals.d3d.Gpu, visuals.linux.Gpu } { screen_on(d.visuals, screen, news, now, ring, frame) { MacAny.wake() } } }
 
-        if s.place is .List(u) { let _ = library.try_send(.Ask(.List(u.clone()))) }
+        if s.place is .List(u) && u != LOCAL { let _ = library.try_send(.Ask(.List(u.clone()))) }
+        // Guests never get the sign-in event that fetches a restored song's words.
+        if s.guest && s.song_now() is .Some(song) && song.uri.starts_with("file:") { s.want_words() }
         s.tell_volume()
         s.tell_eq()
         let _ = chores.try_send(.Files(.Folders(s.folders.clone())))
 
-        out = window_loop(mode, d, mut s, began, news, told, deck, late, library, chores, painted, screen, solo, now, frame, each)
+        if lag > 0 {
+            let late: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
+            defer std.sync.Channel.release(move late)
+            scope {
+                let t0 = fork { pass_late(lag, late, deck) }
+                out = window_loop(controlled, mode, d, mut s, began, news, told, late, library, chores, painted, screen, solo, now, frame, each)
+                std.sync.Channel.close(late)
+                let _ = t0.join()
+            }
+        } else {
+            out = window_loop(controlled, mode, d, mut s, began, news, told, deck, library, chores, painted, screen, solo, now, frame, each)
+        }
 
         s.ended(d.state)
         // Nobody waits for the network when the person has said goodbye.
         // Windows closes through its workers' normal joins so capture and speakers can clean up.
-        if !mode.quiet && !(std.os.target() is .Windows) { MacWindow.leave() }
+        if !quiet && !(std.os.target() is .Windows) { MacWindow.leave() }
         let _ = deck.try_send(.Quit)
         let _ = library.try_send(.Quit)
         let _ = screen.try_send(.Quit)
         let _ = solo.try_send(.Quit)
         std.sync.Channel.close(chores)
-        std.sync.Channel.close(late)
-        let _ = t0.join()
         let _ = t1.join()
         let _ = t2.join()
         let _ = t3.join()
         let _ = t4.join()
         let _ = t7.join()
         let _ = t5.join()
-        if !mode.quiet && std.os.target() is .Windows { MacWindow.leave() }
+        if !quiet && std.os.target() is .Windows { MacWindow.leave() }
     }
     out
 }
 
 priv fn window_loop(
-    mode: Mode, d: Dirs, mut s: State, began: u64, news: std.sync.Channel<News>, told: std.sync.Channel<Told>, deck: std.sync.Channel<ToPlayer>, late: std.sync.Channel<ToPlayer>, library: std.sync.Channel<ToLibrary>, chores: std.sync.Channel<Chore>,
+    controlled: bool, mode: Mode, d: Dirs, mut s: State, began: u64, news: std.sync.Channel<News>, told: std.sync.Channel<Told>, deck: std.sync.Channel<ToPlayer>, library: std.sync.Channel<ToLibrary>, chores: std.sync.Channel<Chore>,
     painted: std.sync.Channel<Painted>, screen: std.sync.Channel<ToScreen>, solo: std.sync.Channel<ToSolo>, now: std.sync.Mutex<Now>, frame: std.sync.Mutex<Frame>, each: (u64, State) -> bool,
 ) -> u8 needs { MacAny, MacWindow, visuals.d3d.Gpu, visuals.linux.Gpu, ui.WindowHost, ui.MacUnsafeHost, std.sys.Clock, std.sys.Stdio } {
-    let bare = mode.quiet && !mode.window
+    let quiet = controlled && mode.quiet
+    let bare = quiet && !mode.window
+    let hidden_mode = controlled && mode.hidden
     let ticks = bare || !(std.os.target() is .MacOs)
     MacWindow.before()
     let r = if bare { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
     defer r.close()
+    // The scene grows automatically. Reserve for the restored first view once,
+    // before showing the window, to avoid doubling all its buffers at first paint.
+    let capacity: u64 = if s.who is .Out | .Waiting { 64 } else if s.lib.side.len() > 4 {
+        if s.place is .List(_) { 640 } else { 512 }
+    } else if s.lib.songs.known() == 0 { 192 } else if s.lib.songs.known() <= 2 { 320 } else { 512 }
     let kind: Type = .SerifGeist
+    let thumb = SharedImage {}
     let look = Look { covers: Covers.new(), visual: ui.ImageId.none(), level: 0.0, title: kind.title_scale() }
     defer look.close()
-    let l = Lines { line: (0, 0, 0), line_at: (0, 0), hands: Hands.new(), keeper: Keeper.new(s), size: (0, 0), shown: (0, false, 0) }
+    let l = Lines { line: (0, 0, 0), line_at: (0, 0), verse: (0, 0), hands: Hands.new(), keeper: Keeper.new(s), size: (0, 0), shown: (0, false, 0) }
     let dressed = false
     let turns: u64 = 0
+    let next_glide: u64 = 0
     let script: u64 = 0
     let slot = ui.ExternalSlot { raw: 1 }
     let sheet: Vec<u8> = []
@@ -218,24 +254,37 @@ priv fn window_loop(
             let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.set_ui_scale((s.zoom * 1000.0 + 0.5).to_u64()) }
             r.invalidate(ui.app.MAIN)
         }
-        s.today_ms = std.time.wall_ns() / 1_000_000
-        s.hour = if (try std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })).ok() is .Some(z) { z.time.hour.to_u64() } else { 20 }
-        let line = s.line_of_mac(bare || mode.hidden || ticks)
+        let wall = std.time.wall_ns()
+        let today = wall / 1_000_000
+        // Refresh at a minute boundary, including after a clock or time zone change.
+        if turns == 0 || today / 60_000 != s.today_ms / 60_000 {
+            s.hour = if (try std.time.local(std.time.Timestamp { ns: wall })).ok() is .Some(z) { z.time.hour.to_u64() } else { 20 }
+        }
+        s.today_ms = today
+        let line = s.line_of_mac(bare || hidden_mode || ticks)
         let line_new = line != look.apart
         if line_new {
-            MacWindow.line(line | look.apart, s.play.at_ms.to_f64(), s.total().to_f64(), 0.0, s.zoom.to_f64(), std.bytes.of_str("${d.fonts}/geist-regular.ttf"))
+            MacWindow.line(line | look.apart, s.play.at_ms.to_f64(), s.total().to_f64(), 0.0, s.zoom.to_f64(), "${d.fonts}/geist-regular.ttf")
             look.apart = line
             r.invalidate(ui.app.MAIN)
         }
         // Without a window, or without layers above it, nobody else asks for a look at the song.
-        let tick = if ticks && !mode.hidden && MacAny.visible() != 0 { s.tick_ms(look.under) } else { 0 }
+        let tick = if ticks && !hidden_mode { s.tick_ms(look.under, MacAny.visible()) } else { 0 }
+        let verse = if s.minimized { (0u64, 0u64) } else { s.verse_cue() }
+        let new_verse = l.verse != verse
+        if new_verse {
+            l.verse = verse
+            if !s.minimized { r.invalidate(ui.app.MAIN) }
+        }
+        // Runner.next can sleep after drawing. Arm the Windows timer before that wait.
+        if std.os.target() is .Windows && dressed { l.tell_line(s, d, look.apart, line_new || new_verse, t) }
         if look.wide_since > 0 {
             look.wide = std.f32.min(((t - look.wide_since) / 1_000_000).to_f32() / 220.0, 1.0)
             if look.wide >= 1.0 { look.wide_since = 0 }
             r.invalidate(ui.app.MAIN)
         }
         let fading = look.fade_since > 0 || look.wide_since > 0
-        let scripted = script < mode.script.len()
+        let scripted = controlled && script < mode.script.len()
         if std.os.target() is .Linux && !bare {
             s.tray = MacWindow.tray() != 0
             if s.away != away {
@@ -244,17 +293,30 @@ priv fn window_loop(
                 owed = true
             }
         }
-        // The next picture is made as soon as this one is shown, or it would wait for something to happen.
-        if s.glide(t, MacWindow.still() != 0) {
+        // While Windows is showing the window in the background, leave
+        // time between animation frames. Inputs can still wake the loop.
+        let wait = ui.app.DEFAULT_IDLE_WAIT_MS
+        let moving = s.glides[ROLL_PAGE].on || s.glides[ROLL_SIDE].on || s.glides[ROLL_LINE].on
+        let pace = moving && std.os.target() is .Windows && !s.minimized && !s.stage && !fading && MacAny.visible() == 2
+        if pace && t + 2_000_000 < next_glide {
+            wait = (next_glide - t + 999_999) / 1_000_000
+        } else if moving && s.glide(t, s.minimized || MacWindow.still() != 0) {
             r.invalidate(ui.app.MAIN)
-            r.wake_now()
-        }
+            if pace {
+                next_glide = t + 15_000_000
+                wait = 15
+            } else {
+                next_glide = 0
+                r.wake_now()
+            }
+        } else { next_glide = 0 }
+        if std.os.target() is .Windows { r.set_idle_wait_ms(wait) }
         // The first round doesn't wait: the window is dressed after it.
         if turns < 3 { r.wake_now() }
         let on_ = r.next(
             mut s,
             { s, mut sh =>
-                sh.window_with(ui.app.MAIN, "Bloodify", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size.new(mode.w, mode.h), min: .Some(ui.Size.new(960.0, 620.0)), visible: !mode.window && !s.away } })
+                sh.window_with(ui.app.MAIN, "Bloodify", ui.app.WindowSpec { capacity, kind: .Standard { initial_size: ui.Size.new(mode.w, mode.h), min: .Some(ui.Size.new(960.0, 620.0)), visible: (!controlled || !mode.window) && !s.away } })
                 if s.tray && s.to_tray { sh.on_close(.PutAway) }
                 sh.on_change { i => .Resized { w: i.w, h: i.h, focused: i.focused, scale: i.scale } }
                 if scripted { sh.every("script", std.time.millis(mode.beat.to_i64()), .Nothing) }
@@ -264,9 +326,20 @@ priv fn window_loop(
                 if tick > 0 { sh.every("clock$tick", std.time.millis(tick), .Tick) }
             },
             { _id, s, mut v => draw(mut v, look, s) },
-            { mut s, move m, mut c => on(mut s, move m, mut c) },
+            { mut s, move m, mut c =>
+                // The key arrived after a wait. Seek relative to what is playing now.
+                if m is .SeekBy(_) | .Previous | .Toggle {
+                    let current = now.with { mut x => x }
+                    s.place_told(current, if s.solo.now { l.solo_nth } else { l.hands.nth }, std.sys.Clock.now())
+                }
+                on(mut s, move m, mut c)
+            },
         )
-        if !on_ { break }
+        if !on_ {
+            let current = now.with { mut x => x }
+            s.place_told(current, if s.solo.now { l.solo_nth } else { l.hands.nth }, std.sys.Clock.now())
+            break
+        }
         turns += 1
         // Without a display or Vulkan it would try for ever.
         if !bare && !dressed && std.os.target() is .Linux && t - began > 15_000_000_000 {
@@ -274,7 +347,15 @@ priv fn window_loop(
             return 2
         }
         // The window has drawn what the layers leave, or no longer show.
-        l.tell_line(s, d, look.apart, line_new, t)
+        let hidden = std.os.target() is .Windows && MacAny.visible() == 0
+        if hidden != s.minimized {
+            s.minimized = hidden
+            // Drop continuously animated canvases even when no clock was ticking.
+            // Restore them and anything that changed in the background on return.
+            r.invalidate(ui.app.MAIN)
+            if !hidden && s.stage { let _ = screen.try_send(.Reveal) }
+        }
+        if !(std.os.target() is .Windows) { l.tell_line(s, d, look.apart, line_new || new_verse, t) }
         if !dressed && r.is_open(ui.app.MAIN) {
             dressed = true
             let _ = r.with_window(ui.app.MAIN) { mut w =>
@@ -286,7 +367,7 @@ priv fn window_loop(
                 if MacWindow.setup(r.window_handle(ui.app.MAIN)) == 0 { return 2 }
             }
             r.invalidate(ui.app.MAIN)
-            if mode.quiet { std.sys.Stdio.eprintln("window ${(std.sys.Clock.now() - began) / 1_000_000} ms") }
+            if quiet { std.sys.Stdio.eprintln("window ${(std.sys.Clock.now() - began) / 1_000_000} ms") }
         }
         let over = if s.grabbed != 0 { s.grabbed } else { s.edge }
         if (over != 0) != pulled {
@@ -309,7 +390,8 @@ priv fn window_loop(
                 let dir = std.text.from_utf8_lossy(b[0..k])
                 if k > 0 && !s.folders.contains(dir) {
                     s.folders.push(dir)
-                    s.asks.push(.Folders(s.folders.clone()))
+                    // Entering the local page already requests a scan.
+                    if s.place == .List(LOCAL) && !s.stage { s.asks.push(.Folders(s.folders.clone())) }
                     s.stirs += 1
                     s.go(.List(LOCAL))
                     changed = true
@@ -324,7 +406,7 @@ priv fn window_loop(
                 if k > 0 { q.push(.OpenLink(std.text.from_utf8_lossy(b[0..k]))) }
             } else if what >= 20 { menu.push(said(what, value, s)) } else { q.push(said(what, value, s)) }
         }
-        while script < mode.script.len() && (std.sys.Clock.now() - began) / 1_000_000 >= mode.script[script].0 {
+        while controlled && script < mode.script.len() && (std.sys.Clock.now() - began) / 1_000_000 >= mode.script[script].0 {
             q.push(mode.script[script].1.clone())
             script += 1
         }
@@ -350,7 +432,7 @@ priv fn window_loop(
         }
         for x in move ns {
             if x is .SignedIn { .. } && s.went[0] == 0 { s.went[0] = (t - began) / 1_000_000 }
-            s.news(move x, mut cmds)
+            s.receive(move x, mut cmds, mode.pretend)
             changed = true
         }
         // Messages that these want later go the usual way.
@@ -360,25 +442,21 @@ priv fn window_loop(
             }
         }
 
-        // The song's panel and the lyrics show the line that is sung.
-        let verse = if (s.right is .Now | .Lyrics) && s.words is .Timed(vs) && verse_at(vs, s.play.at_ms) is .Some(i) { i + 1 } else { 0 }
-        if verse != l.verse {
-            l.verse = verse
-            changed = true
-        }
-
         // Pictures
+        thumb.expire(t)
         let ps: Vec<Painted> = []
         let _ = painted.drain(mut ps)
-        let song_cover = if s.song_now() is .Some(x) { x.cover.clone() } else { "" }
         for p in move ps {
             match move p {
                 .Missing(w) => look.covers.missing(w)
                 .Here(x) => {
-                    if x.want.big() && x.want.url == song_cover && !mode.quiet {
-                        MacWindow.art(x.pixels, x.side)
-                        l.shown = (0, true, 0)
+                    if !quiet && x.want.big() && s.song_now() is .Some(song) && x.want.url == song.cover {
+                        if !(std.os.target() is .Windows) || l.art.accept(x.want) {
+                            MacWindow.art(x.pixels, x.side)
+                            l.shown = (0, true, 0)
+                        }
                     }
+                    if std.os.target() is .Windows && !look.covers.for_window(x.want) { continue }
                     if look.covers.has(x.want) { continue }
                     // The open page's picture comes out softly when there was none before.
                     if s.place is .List(_) && x.want.url == first_of(s.page_cover(look)) && look.covers.tint(x.want.url) is .None && MacWindow.still() == 0 {
@@ -390,26 +468,36 @@ priv fn window_loop(
                         look.wide = 0.0
                         look.wide_since = t
                     }
-                    let id = ui.ImageId.none()
-                    let _ = r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(x.pixels, x.side.to_u64(), tall.to_u64()) }
-                    look.covers.put(x.want, id, tint_of(x.tokens), x.tokens, tall.to_f32() / x.side.to_f32())
+                    let small = x.side <= 110 && tall == x.side && x.want.url.starts_with("file:")
+                    let id = if small { thumb.same(x.pixels, t) } else { ui.ImageId.none() }
+                    if id.is_none() {
+                        let _ = r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(x.pixels, x.side.to_u64(), tall.to_u64()) }
+                        if small { thumb.remember(id, move x.pixels, t) }
+                    }
+                    look.covers.put(x.want, id, tint_of(x.colors), x.colors, tall.to_f32() / x.side.to_f32())
                     changed = true
                 }
             }
         }
-        for gone in look.covers.trim() { let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(gone) } }
+        let gone = look.covers.trim()
+        if !gone.is_empty() {
+            let _ = r.with_window(ui.app.MAIN) { mut w => for id in gone { if thumb.release(id) { w.release_image(id) } } }
+        }
         // The page's own picture goes before the rest.
-        let page = first_of(s.page_cover(look))
         let wants = look.covers.take_wanted()
-        for its in [true, false] { for w in wants { if (w.url == page) == its { let _ = chores.try_send(.Paint(w.clone())) } } }
+        if !wants.is_empty() {
+            let page = first_of(s.page_cover(look))
+            for w in wants { if w.url == page { let _ = chores.try_send(.Paint(w.clone())) } }
+            for w in move wants { if w.url != page { let _ = chores.try_send(.Paint(move w)) } }
+        }
 
         // What the state wants of the others
         if s.asks.any({ a => a is .Library }) { look.covers.forget_missing() }
         s.for_solo(solo, mut l.solo_nth)
         now.with { mut x => x.solo = s.solo.now }
-        if mode.lag > 0 { l.hands.pass(mut s, library, late, chores) } else { l.hands.pass(mut s, library, deck, chores) }
+        l.hands.pass(mut s, library, deck, chores)
         for w in std.mem.replace(mut s.wishes, []) {
-            if mode.quiet && !(w is .WatchKey | .PasteKey) { continue }
+            if quiet && !(w is .WatchKey | .PasteKey) { continue }
             match w {
                 .Fullscreen => MacWindow.fullscreen()
                 .Copy(x) => MacWindow.copy_text(x)
@@ -434,7 +522,7 @@ priv fn window_loop(
                 .Details => MacWindow.details(if s.halt is .Some(h) { h.why } else { "" })
             }
         }
-        l.follow(mut s, look, screen, mode.quiet)
+        l.follow(mut s, look, screen, quiet)
 
         // The visual's newest picture
         let under = s.stage && frame.with { mut f => f.under }
@@ -474,9 +562,9 @@ priv fn window_loop(
             l.busy = s.play.on
             MacWindow.busy(if l.busy { 1 } else { 0 })
             // Whoever began last plays: Bloodify inside Pi Roam pauses, and we do when it begins.
-            if l.busy && !mode.quiet { MacWindow.playing() }
+            if l.busy && !quiet { MacWindow.playing() }
         }
-        if !mode.quiet { l.tell_mac(s, chores, t) }
+        if !quiet { l.tell_mac(s, look.covers, chores, t) }
         l.keeper.turn(s, d.state, chores, t)
         if l.keeper.is_quiet(t) && l.forgetter.turn(mut s) is .Some((lists, songs)) {
             let _ = library.try_send(.Forget { lists, songs })
@@ -489,19 +577,19 @@ priv fn window_loop(
         }
         // Nothing is drawn for a window that nobody sees; it is drawn once when it is seen again.
         // The clock's wish is only heard when the window is drawn.
-        let wants_ticks = if ticks && !mode.hidden && MacAny.visible() != 0 { s.tick_ms(look.under) } else { 0 }
+        let wants_ticks = if ticks && !hidden_mode { s.tick_ms(look.under, MacAny.visible()) } else { 0 }
         if wants_ticks != ticked {
             ticked = wants_ticks
             r.invalidate(ui.app.MAIN)
         }
         if changed { owed = true }
-        if owed && (bare && !mode.hidden || !bare && MacAny.visible() != 0) {
+        if owed && (bare && !hidden_mode || !bare && MacAny.visible() != 0) {
             owed = false
             r.invalidate(ui.app.MAIN)
         }
 
-        if !each((std.sys.Clock.now() - began) / 1_000_000, s) { break }
-        if mode.quiet {
+        if controlled && !each((std.sys.Clock.now() - began) / 1_000_000, s) { break }
+        if quiet {
             if !told_time && s.lib.side.len() > 0 {
                 told_time = true
                 std.sys.Stdio.eprintln("library ${(std.sys.Clock.now() - began) / 1_000_000} ms")
@@ -523,6 +611,16 @@ priv fn window_loop(
     0
 }
 
+/// Number of lines reached and the time of the next one. A new panel or song can have the same index.
+fn State.verse_cue(s: State) -> (u64, u64) {
+    let visible = if s.stage { s.stage_words } else { (s.right is .Now | .Lyrics) && s.right_w() > 0.0 }
+    if visible && s.words is .Timed(vs) {
+        let next = if verse_at(vs, s.play.at_ms) is .Some(i) { i + 1 } else { 0 }
+        return (next, if next < vs.len() { vs[next].ms } else { 0 })
+    }
+    (0, 0)
+}
+
 /// Keeps the layers with the song: told anew when what they show changes, when the song jumped, and when they have asked.
 priv fn Lines.tell_line(mut l: Lines, s: State, d: Dirs, what: i32, anew: bool, t: u64) needs { MacWindow } {
     let is = (if s.play.on { what + 4 } else { 0 }, s.total(), bits(s.zoom))
@@ -531,15 +629,13 @@ priv fn Lines.tell_line(mut l: Lines, s: State, d: Dirs, what: i32, anew: bool, 
     if !anew && is == l.line && (!s.play.on || off < 200 && t < l.line_until) { return }
     // Now and then the place is written down; and the panel's line of the lyrics changes when it is sung.
     let wake: u64 = 5000
-    if (s.right is .Now | .Lyrics) && s.words is .Timed(vs) {
-        let next = if verse_at(vs, s.play.at_ms) is .Some(i) { i + 1 } else { 0 }
-        // `verse_at` is a quarter of a second ahead.
-        if next < vs.len() { wake = std.num.clamp(vs[next].ms - std.num.min(s.play.at_ms + 230, vs[next].ms), 20, 5000) }
-    }
+    // `verse_at` is a quarter of a second ahead. Wake just inside the next line.
+    if l.verse.1 > 0 { wake = std.num.clamp(l.verse.1 - std.num.min(s.play.at_ms + 230, l.verse.1), 20, 5000) }
     l.line = is
     l.line_at = (s.play.at_ms, t)
     l.line_until = t + wake * 1_000_000
-    MacWindow.line(what, s.play.at_ms.to_f64(), s.total().to_f64(), if s.play.on { wake.to_f64() } else { 0.0 }, s.zoom.to_f64(), std.bytes.of_str("${d.fonts}/geist-regular.ttf"))
+    let font = if std.os.target() is .MacOs { "${d.fonts}/geist-regular.ttf" } else { "" }
+    MacWindow.line(what, s.play.at_ms.to_f64(), s.total().to_f64(), if s.play.on { wake.to_f64() } else { 0.0 }, s.zoom.to_f64(), font)
 }
 
 /// What of the song's place the layers show. Not under anything that lies over the bar, and not where the pointer is.
@@ -550,11 +646,29 @@ priv fn State.line_of_mac(s: State, bare: bool) -> i32 needs { MacWindow } {
     (if s.play.held is .Some(_) || y > 74.0 && y < 98.0 { 0 } else { 1 }) + (if s.w >= 1200.0 { 2 } else { 0 })
 }
 /// How often the song's place is drawn anew where no layer does it, in ms; 0 for never.
-fn State.tick_ms(s: State, under: bool) -> i64 {
-    if !s.play.on || s.play.loading { return 0 }
-    if !s.stage { return 250 }
+fn State.tick_ms(s: State, under: bool, visible: i32 = 1) -> i64 {
+    if visible == 0 || !s.play.on || s.play.loading { return 0 }
+    if !s.stage {
+        // Windows wakes at each lyric cue. The clock itself only shows seconds.
+        if s.play.held is .Some(_) { return 250 }
+        if s.focused && visible == 1 {
+            // On long recordings even the full-width progress line moves
+            // less than one pixel per tick. Keep lyrics on their own timer.
+            if std.os.target() is .Windows {
+                let pixels = s.w * s.zoom * s.scale
+                if pixels > 0.0 {
+                    let duration = s.total().to_f32()
+                    if duration >= pixels * 1000.0 { return 1000 }
+                    if duration >= pixels * 500.0 { return 500 }
+                }
+            }
+            return 250
+        }
+        if !(std.os.target() is .Windows) && (s.right is .Now | .Lyrics) && s.words is .Timed(_) { return 250 }
+        return 1000
+    }
     // The visuals wake the window with each picture that it has to take itself.
-    if !under { 0 } else if s.stage_words { 50 } else if s.awake { 250 } else { 0 }
+    if !under { 0 } else if s.stage_words && !(std.os.target() is .Windows) { 50 } else if s.awake { 250 } else { 0 }
 }
 priv fn State.total(s: State) -> u64 { if s.song_now() is .Some(x) { x.ms } else { 0 } }
 
@@ -619,7 +733,7 @@ pub fn State.look_settings(s: State) -> Vec<shader.Setting> {
 }
 
 /// Now Playing.
-priv fn Lines.tell_mac(mut l: Lines, s: State, chores: std.sync.Channel<Chore>, t: u64) needs { MacWindow } {
+priv fn Lines.tell_mac(mut l: Lines, s: State, covers: Covers, chores: std.sync.Channel<Chore>, t: u64) needs { MacWindow } {
     let is: (u64, bool, u32) = if s.play.song is .Some(n) { (s.playing + 1, s.play.on, n) } else { (0, false, 0) }
     let at = s.play.at_ms.to_i64()
     // Told anew when the song, or its running, or its place changed by itself.
@@ -627,8 +741,16 @@ priv fn Lines.tell_mac(mut l: Lines, s: State, chores: std.sync.Channel<Chore>, 
     let jumped = (at - ought).abs() > 1500
     if is == l.shown && !jumped { return }
     if s.song_now() is .Some(x) {
-        if l.shown_uri != x.uri && !x.cover.is_empty() { let _ = chores.try_send(.Paint(Want { url: x.cover.clone(), side: 416 })) }
-        l.shown_uri = x.uri.clone()
+        if l.shown_uri != x.uri {
+            if std.os.target() is .Windows && x.cover.is_empty() && !l.art.url.is_empty() {
+                l.art = PanelArt {}
+                MacWindow.art([], 0)
+            }
+            if !x.cover.is_empty() && (!(std.os.target() is .Windows) || l.art.needs_picture(covers, x.cover)) {
+                let _ = chores.try_send(.Paint(Want { url: x.cover.clone(), side: PANEL_SIDE }))
+            }
+            l.shown_uri = x.uri.clone()
+        }
         MacWindow.now(x.name, x.by, x.album, x.ms.to_f64() / 1000.0, at.to_f64() / 1000.0, if s.play.on { 1 } else { 2 })
     } else { MacWindow.now("", "", "", 0.0, 0.0, 0) }
     l.shown = is
@@ -638,11 +760,9 @@ priv fn Lines.tell_mac(mut l: Lines, s: State, chores: std.sync.Channel<Chore>, 
 
 /// The made-up library's thread: it says yes to everything after a moment.
 pub fn pretend_on(inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, wake: () -> ()) {
-    let s = pretend_state()
     let _ = news.try_send(.SignedIn { name: "you" })
     let _ = news.try_send(.Pretend)
     wake()
-    let _ = s
     loop {
         let m = (try inbox.recv()).ok() ?? return
         match m {

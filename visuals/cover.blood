@@ -5,67 +5,97 @@ namespace visuals
 @derive(Copy)
 priv struct Pool { priv n: f32 = 0.0, priv r: f32 = 0.0, priv g: f32 = 0.0, priv b: f32 = 0.0 }
 
-priv fn hex(r: f32, g: f32, b: f32) -> str {
-    let digits: str = "0123456789abcdef"
-    let out: str = "#"
-    for v in [r, g, b] {
-        let x = std.f32.round(std.f32.clamp(v, 0.0, 1.0) * 255.0).to_u64()
-        out.push(digits[x / 16..x / 16 + 1])
-        out.push(digits[x % 16..x % 16 + 1])
-    }
-    out
+/// Keep the four RGB values with the image. Only a cover actually
+/// used by a visual needs the corresponding shader strings.
+@derive(Copy, Eq)
+pub struct CoverColors {
+    pub first: u32
+    priv second: u32
+    priv third: u32
+    priv dark: u32
+    /// Two different tints scored nearly the same.
+    pub near_tie: bool
+}
+
+priv fn byte_value(x: f32) -> u32 { std.f32.round(std.f32.clamp(x, 0.0, 1.0) * 255.0).to_u32() }
+priv fn rgb(r: f32, g: f32, b: f32) -> u32 { (byte_value(r) << 16) | (byte_value(g) << 8) | byte_value(b) }
+
+priv fn hex(rgb: u32) -> str {
+    let bytes: [u8; 3] = [(rgb >> 16).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8()]
+    "#${std.enc.hex_str(bytes)}"
+}
+
+pub fn CoverColors.tokens(c: CoverColors) -> Vec<shader.Setting> {
+    [
+        shader.Setting { name: "--cover-1", value: hex(c.first) },
+        shader.Setting { name: "--cover-2", value: hex(c.second) },
+        shader.Setting { name: "--cover-3", value: hex(c.third) },
+        shader.Setting { name: "--cover-dark", value: hex(c.dark) },
+    ]
 }
 
 /// `--cover-1`, `-2` and `-3`: its strongest colours, bright enough to glow; `--cover-dark`: the shade behind them.
-/// `pixels` are rows of red, green, blue, alpha.
 pub fn cover_tokens(pixels: [u8]) -> Vec<shader.Setting> {
-    let pools: Vec<Pool> = Vec.filled(512, Pool {})
+    if cover_colors(pixels) is .Some(c) { c.tokens() } else { [] }
+}
+
+/// `pixels` are rows of red, green, blue, alpha.
+pub fn cover_colors(pixels: [u8]) -> Option<CoverColors> {
     let n = pixels.len() / 4
-    if n == 0 { return [] }
+    if n == 0 { return .None }
+    let pools: [Pool; 512] = [Pool {}; 512]
     let step = std.num.max(n / 20000, 1)
+    let levels: [f32; 256] = [0.0; 256]
+    for v in 0u64..256 { levels[v] = v.to_f32() / 255.0 }
     let i: u64 = 0
     while i < n {
         let (r, g, b) = (pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2])
         let k = (r / 32).to_u64() * 64 + (g / 32).to_u64() * 8 + (b / 32).to_u64()
         pools[k].n += 1.0
-        pools[k].r += r.to_f32() / 255.0
-        pools[k].g += g.to_f32() / 255.0
-        pools[k].b += b.to_f32() / 255.0
+        pools[k].r += levels[r.to_u64()]
+        pools[k].g += levels[g.to_u64()]
+        pools[k].b += levels[b.to_u64()]
         i += step
     }
-    let total: f32 = 0.0
+    // The step selects at most 39,999 pixels, all counted exactly in f32.
+    let total = (1 + (n - 1) / step).to_f32()
     let dark = Pool {}
-    let most: f32 = 0.0
-    for p in pools {
-        total += p.n
-        if p.n > 0.0 && (p.r + p.g + p.b) / p.n < 1.1 && p.n > most {
-            most = p.n
-            dark = p
-        }
+    let candidates: u64 = 0
+    for i in 0..pools.len() {
+        let p = pools[i]
+        if p.n > dark.n && (p.r + p.g + p.b) / p.n < 1.1 { dark = p }
+        if p.n < total * 0.002 { continue }
+        let (r, g, b) = (p.r / p.n, p.g / p.n, p.b / p.n)
+        let top = std.f32.max(r, std.f32.max(g, b))
+        let low = std.f32.min(r, std.f32.min(g, b))
+        let score = std.f32.pow(p.n / total, 0.35) * (0.08 + (top - low)) * std.f32.min(top + 0.2, 1.0)
+        // Reuse the front of the histogram for the mean colour and its score.
+        pools[candidates] = Pool { n: score, r, g, b }
+        candidates += 1
     }
-    let out: Vec<shader.Setting> = []
-    let picked: Vec<Pool> = []
+    let bright: [u32; 3] = [0; 3]
+    let near_tie = false
+    let previous = Pool {}
     for at in 1u64..=3 {
-        let best: f32 = -1.0
-        let win = Pool {}
-        for p in pools {
-            if p.n < total * 0.002 { continue }
-            let (r, g, b) = (p.r / p.n, p.g / p.n, p.b / p.n)
-            let top = std.f32.max(r, std.f32.max(g, b))
-            let low = std.f32.min(r, std.f32.min(g, b))
-            let score = std.f32.pow(p.n / total, 0.35) * (0.08 + (top - low)) * std.f32.min(top + 0.2, 1.0)
-            for q in picked { score *= std.f32.min(((q.r - r).abs() + (q.g - g).abs() + (q.b - b).abs()) * 1.6, 1.0) }
-            if score > best {
-                best = score
-                win = Pool { n: 1.0, r, g, b }
+        let win = Pool { n: -1.0 }
+        for i in 0..candidates {
+            let p = pools[i]
+            if at > 1 {
+                // Previous choices have already contributed to the stored score.
+                let distance = (previous.r - p.r).abs() + (previous.g - p.g).abs() + (previous.b - p.b).abs()
+                // A small decoding difference could swap two competing tints.
+                if at == 2 && distance > 0.3 && p.n >= previous.n * 0.96 { near_tie = true }
+                p.n *= std.f32.min(distance * 1.6, 1.0)
+                pools[i].n = p.n
             }
+            if p.n > win.n { win = p }
         }
-        picked.push(win)
+        previous = win
         let lift = 0.92 / std.f32.max(std.f32.max(win.r, std.f32.max(win.g, win.b)), 0.25)
         let k = std.f32.max(lift, 1.0)
-        out.push(shader.Setting { name: "--cover-$at", value: hex(win.r * k, win.g * k, win.b * k) })
+        bright[at - 1] = rgb(win.r * k, win.g * k, win.b * k)
     }
     let m = std.f32.max(dark.n, 1.0)
-    out.push(shader.Setting { name: "--cover-dark", value: hex(dark.r / m * 0.4, dark.g / m * 0.4, dark.b / m * 0.4) })
-    out
+    let shade = rgb(dark.r / m * 0.4, dark.g / m * 0.4, dark.b / m * 0.4)
+    .Some(CoverColors { first: bright[0], second: bright[1], third: bright[2], dark: shade, near_tie })
 }

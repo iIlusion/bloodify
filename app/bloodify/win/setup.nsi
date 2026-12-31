@@ -5,6 +5,9 @@
 !endif
 Unicode true
 SetCompressor /SOLID lzma
+; The app is just over 5 MiB. A 4 MiB dictionary keeps the long matches
+; in the executable and halves the installer's default dictionary.
+SetCompressorDictSize 4
 !include MUI2.nsh
 !include LogicLib.nsh
 !include Sections.nsh
@@ -79,6 +82,12 @@ Section "Bloodify"
   File /r "..\..\..\out\Bloodify\*"
   ; What installers before 0.3.3 left. Their uninstaller must not run: it would take away the choice for Spotify's links.
   Delete "$INSTDIR\icon.ico"
+  ; This package uses a single variable face for these four weights.
+  Delete "$INSTDIR\fonts\geist-title.ttf"
+  Delete "$INSTDIR\fonts\geist-regular.ttf"
+  Delete "$INSTDIR\fonts\geist-medium.ttf"
+  Delete "$INSTDIR\fonts\geist-half.ttf"
+  Delete "$INSTDIR\fonts\geist-bold.ttf"
   ReadRegStr $0 HKCU "${INNO}" "InstallLocation"
   ${If} $0 != ""
     Delete "$0\unins000.exe"
@@ -169,7 +178,7 @@ Section Uninstall
   ; One by one, and no folder that holds anything else: the person may have chosen one with other things in it.
   Delete "$INSTDIR\Bloodify.exe"
   Delete "$INSTDIR\NOTICES.txt"
-  Delete "$INSTDIR\fonts\geist-*.ttf"
+  Delete "$INSTDIR\fonts\geist-variable.ttf"
   Delete "$INSTDIR\fonts\serif-title.ttf"
   Delete "$INSTDIR\fonts\Geist-OFL.txt"
   Delete "$INSTDIR\fonts\InstrumentSerif-OFL.txt"

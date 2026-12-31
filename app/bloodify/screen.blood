@@ -6,6 +6,8 @@ pub enum ToScreen {
     /// Draw for a window of so many pixels.
     On { w: u64, h: u64, look: str }
     Off
+    /// Wake the screen as soon as the window comes back, even when playback is paused.
+    Reveal
     Pick(str)
     Set(Vec<shader.Setting>)
     Tokens(Vec<shader.Setting>)
@@ -16,44 +18,140 @@ pub enum ToScreen {
 @derive(Copy)
 pub struct Frame { pub texture: u64 = 0, pub under: bool = false, pub n: u64 = 0, pub gpu_ms: f64 = 0.0, pub w: u64 = 0, pub h: u64 = 0 }
 
-pub struct Own { pub id: str, pub source: str, pub at: i64 }
+pub struct Own {
+    pub id: str
+    pub source: str
+    pub at: i64
+    priv listed: Option<(u64, LookInfo)> = .None
+}
 
-/// The visuals there are: the ones that come along, then the person's own, read from `dir`.
+priv fn Own.bytes(o: Own) -> u64 {
+    if o.listed is .Some((n, _)) { n } else { o.source.len() }
+}
+
+/// The person's own visuals, in file-name order.
 pub fn own_files(dir: str, had: Vec<Own>) -> Vec<Own> needs { std.sys.Fs } {
-    let out: Vec<Own> = []
-    let es = (try std.sys.Fs.list(dir)).ok() ?? return out
+    let files = [Own { id: o.id.clone(), source: o.source.clone(), at: o.at } for o in had]
+    let _ = refresh_own(dir, mut files)
+    files
+}
+
+/// Walk both lists in order. Most checks leave the whole vector in place.
+/// After the first difference, move unchanged sources into the new tail.
+pub fn refresh_own(dir: str, mut files: Vec<Own>) -> bool needs { std.sys.Fs } {
+    let es = (try std.sys.Fs.list(dir)).ok() ?? []
+    es.sort_by { a, b => a.name.cmp(b.name) }
+    let prefix: u64 = 0
+    let i: u64 = 0
+    let tail: Vec<Own> = []
     for e in es {
         if !e.name.ends_with(".wgsl") || e.name.starts_with(".") { continue }
         let path = std.path.join(dir, e.name)
         let st = (try std.sys.Fs.lstat(path)).ok() ?? continue
         let at = st.modified.ns
-        // Only what has changed is read.
-        let i = had.find_index({ o => o.at == at && o.id == "own:${e.name}" })
-        let source = if i is .Some(k) { had[k].source.clone() } else { (try std.sys.Fs.read_text(path)).ok() ?? continue }
-        out.push(Own { id: "own:${e.name}", source, at })
+        let id = "own:${e.name}"
+        while i < files.len() && files[i].id.cmp(id) is .Less { i += 1 }
+        if i < files.len() && files[i].id == id && files[i].at == at &&
+           (!(st.kind is .File) || files[i].bytes() == st.len) {
+            if i == prefix && tail.is_empty() { prefix += 1 }
+            else { tail.push(std.mem.replace(mut files[i], Own { id: "", source: "", at: 0 })) }
+            i += 1
+        } else if (try std.sys.Fs.read_text(path)).ok() is .Some(source) {
+            tail.push(Own { id, source, at })
+        }
     }
-    out.sort_by { a, b => a.id.cmp(b.id) }
-    out
+    if prefix == files.len() && tail.is_empty() { return false }
+    if prefix == 0 { files = move tail } else {
+        files.truncate(prefix)
+        for o in move tail { files.push(move o) }
+    }
+    true
+}
+
+/// File notifications save a directory scan on most Windows frames. Renew
+/// the handle occasionally, in case the directory itself was replaced.
+priv struct VisualWatch { priv handle: u64 = 0, priv checked: u64 = 0 }
+
+priv fn VisualWatch.close(mut w: VisualWatch) needs { MacAny } {
+    if std.os.target() is .Windows && w.handle != 0 { MacAny.unwatch_visuals(w.handle) }
+    w.handle = 0
+}
+
+priv fn VisualWatch.due(mut w: VisualWatch, dir: str, t: u64) -> bool needs { MacAny } {
+    if !(std.os.target() is .Windows) { return true }
+    if w.handle == 0 || t - w.checked >= 30_000_000_000 {
+        w.close()
+        w.handle = MacAny.watch_visuals(dir)
+        w.checked = t
+        return true
+    }
+    let change = MacAny.visuals_changed(w.handle)
+    if change < 0 { w.close() }
+    change != 0
+}
+
+priv fn describe(source: str, own: bool) -> (str, str, Vec<shader.Param>) fails { visuals.Problem } {
+    if !own && (try visuals.built_controls(source)).ok() is .Some(schema) && !schema.params().is_empty() {
+        return (schema.meta.name.clone(), schema.meta.about.clone(), [p.clone() for p in schema.params()])
+    }
+    let v = visuals.Visual.read(source, false)?
+    (v.name(), v.about(), v.sliders())
+}
+
+fn menu_item(id: str, own: bool, move fields: (str, str, Vec<shader.Param>)) -> LookInfo {
+    let (name, about, controls) = move fields
+    let sliders: Vec<Slider> = []
+    let colours = [p.default.contains("--cover") for p in controls if p.control is .Color]
+    if !colours.is_empty() { sliders.push(Slider { name: FROM_COVER.clone(), label: "Colours", min: 0.0, max: 1.0, step: 1.0, usual: if colours.any({ x => x }) { 1.0 } else { 0.0 }, options: ["Its own", "From the cover"] }) }
+    for p in controls {
+        if p.control is .Toggle | .Choice {
+            let options: Vec<str> = if p.control is .Toggle { ["off", "on"] } else { p.options.clone() }
+            let usual = if p.control is .Toggle { if p.default == "true" { 1u64 } else { 0 } } else { options.find_index({ o => o == p.default }) ?? 0 }
+            sliders.push(Slider { name: p.name.clone(), label: if p.label.is_empty() { p.name.clone() } else { p.label.clone() }, min: 0.0, max: options.len().to_f32() - 1.0, step: 1.0, usual: usual.to_f32(), options })
+        }
+        if p.control is .Knob | .Int | .Angle {
+            sliders.push(Slider { name: p.name.clone(), label: if p.label.is_empty() { p.name.clone() } else { p.label.clone() }, min: p.min.to_f32(), max: p.max.to_f32(), step: p.step.to_f32(), usual: (std.num.parse_f64(p.default) ?? p.min).to_f32() })
+        }
+    }
+    LookInfo { id: id.clone(), name, about, own, sliders }
 }
 
 pub fn info(id: str, source: str, own: bool) -> LookInfo {
     try {
-        let v = visuals.Visual.read(source)?
-        let sliders: Vec<Slider> = []
-        let colours = [p.default.contains("--cover") for p in v.sliders() if p.control is .Color]
-        if !colours.is_empty() { sliders.push(Slider { name: FROM_COVER.clone(), label: "Colours", min: 0.0, max: 1.0, step: 1.0, usual: if colours.any({ x => x }) { 1.0 } else { 0.0 }, options: ["Its own", "From the cover"] }) }
-        for p in v.sliders() {
-            if p.control is .Toggle | .Choice {
-                let options: Vec<str> = if p.control is .Toggle { ["off", "on"] } else { p.options.clone() }
-                let usual = if p.control is .Toggle { if p.default == "true" { 1u64 } else { 0 } } else { options.find_index({ o => o == p.default }) ?? 0 }
-                sliders.push(Slider { name: p.name.clone(), label: if p.label.is_empty() { p.name.clone() } else { p.label.clone() }, min: 0.0, max: options.len().to_f32() - 1.0, step: 1.0, usual: usual.to_f32(), options })
-            }
-            if p.control is .Knob | .Int | .Angle {
-                sliders.push(Slider { name: p.name.clone(), label: if p.label.is_empty() { p.name.clone() } else { p.label.clone() }, min: p.min.to_f32(), max: p.max.to_f32(), step: p.step.to_f32(), usual: (std.num.parse_f64(p.default) ?? p.min).to_f32() })
-            }
-        }
-        LookInfo { id: id.clone(), name: v.name(), about: v.about(), own, sliders }
+        menu_item(id, own, describe(source, own)?)
     } catch { p => LookInfo { id: id.clone(), name: id.replace("own:", "").replace(".wgsl", ""), own, trouble: if p.line > 0 { "Line ${p.line}: ${p.what}" } else { p.what.clone() } } }
+}
+
+/// The active file was just parsed for display. Keep its controls for
+/// the upcoming menu refresh, skipping a second shader translation.
+fn Own.rendered(mut o: Own, v: visuals.Visual) {
+    // Empty input may have been replaced with the fallback visual.
+    if o.listed is .Some(_) || o.source.is_empty() { return }
+    let item = menu_item(o.id, true, (v.name(), v.about(), v.sliders()))
+    o.listed = .Some((o.source.len(), move item))
+    o.source = ""
+}
+
+/// The menu needs titles, controls and errors. Retain only those between
+/// edits. The engine, which sends entire sources, never calls this.
+fn look_list(mut owns: Vec<Own>) -> Vec<LookInfo> {
+    let all = [info(l.id, l.source, false) for l in visuals.looks()]
+    for o in mut owns {
+        if o.listed is .Some((_, item)) { all.push(item.clone()) } else {
+            let item = info(o.id, o.source, true)
+            o.listed = .Some((o.source.len(), item.clone()))
+            o.source = ""
+            all.push(move item)
+        }
+    }
+    all
+}
+
+fn Own.text(o: Own, dir: str) -> str needs { std.sys.Fs } {
+    if o.listed is .None { return o.source.clone() }
+    // Only IDs from the directory scan reach this point.
+    let path = std.path.join(dir, o.id[4..o.id.len()].clone())
+    std.sys.Fs.read_text(path) ?? ""
 }
 
 /// The settings a visual is packed with. Its colours come from the cover, or are its own, when the person said so.
@@ -96,23 +194,27 @@ priv fn Hand.listen(mut h: Hand, was: Now, t: u64, ring: std.sync.Mutex<Ring>, s
         // What is written ahead for the speaker may be seen a moment early, and no more than that.
         h.at = std.f64.max(std.f64.min(h.at, is + 6600.0), h.heard.to_f64())
     }
-    let now = Now { heard: std.num.min(h.at.to_u64(), std.num.max(ring.with { mut r => if r.turn == was.turn { r.end } else { 0 } }, h.heard)), ..was }
-    if now.turn != h.turn {
-        // Another song, or another place in it.
-        h.turn = now.turn
-        h.heard = now.heard
-        return
-    }
-    if now.heard <= h.heard { return }
-    let part = std.mem.replace(mut h.part, [])
+    let to = h.at.to_u64()
+    let same = was.turn == h.turn
     let from = h.heard
-    let ok = ring.with { mut r => if r.turn == now.turn {
-        let _ = r.part(from, now.heard, mut part)
-        true
-    } else { false } }
-    if ok && !part.is_empty() && h.ear.len() > 0 { h.ear[0].hear(part) }
+    if same && to <= from { return }
+    let part = std.mem.replace(mut h.part, [])
+    // Read the bounds and copy the samples together. A seek can replace the ring between two locks.
+    let end: Option<u64> = ring.with { mut r =>
+        if r.turn != was.turn { Option.None } else {
+            let at = std.num.min(to, r.end)
+            if same && at > from { let _ = r.part(from, at, mut part) }
+            Option.Some(at)
+        }
+    }
+    if end is .Some(at) {
+        if !same { h.turn = was.turn; h.heard = at }
+        else if at > from {
+            if !part.is_empty() && h.ear.len() > 0 { h.ear[0].hear(part) }
+            h.heard = at
+        }
+    }
     h.part = part
-    h.heard = now.heard
 }
 
 /// The most that one picture may take of the GPU. Nothing else is drawn meanwhile, on no window: on a screen with 180 frames
@@ -134,13 +236,14 @@ const SOFT_FIRST: u64 = 2
 pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Channel<News>, now: std.sync.Mutex<Now>, ring: std.sync.Mutex<Ring>, frame: std.sync.Mutex<Frame>, wake: () -> ()) needs { visuals.metal.Mtl, visuals.d3d.Gpu, visuals.linux.Gpu, MacAny, std.sys.Clock, std.sys.Fs } {
     // Read when it is first looked at.
     let owns: Vec<Own> = []
+    let watch = VisualWatch {}
+    defer { watch.close() }
     let tell = false
     let read = false
     let id = "melt"
     let set: Vec<shader.Setting> = []
     let tokens: Vec<shader.Setting> = []
-    // What the visual is packed with, made anew when something of it changes.
-    let given: Vec<shader.Setting> = []
+    // Bind the settings again only on a change of colours, sliders or visual.
     let stale = true
     let size: (u64, u64) = (0, 0)
     let on = false
@@ -163,6 +266,8 @@ pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Cha
     let rested = false
     let looked = started
     let quiet_since: u64 = 0
+    let hidden_since: u64 = 0
+    let trimmed = false
     // After it had to take fewer pixels it waits before it tries more again, longer each time.
     let more_at: u64 = 0
     let patience: u64 = 4_000_000_000
@@ -173,12 +278,12 @@ pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Cha
     let next = started
     defer {
         stage.close()
+        if std.os.target() is .Windows { stage.rest() }
     }
     loop {
         if tell {
             tell = false
-            let all = [info(l.id, l.source, false) for l in visuals.looks()]
-            for o in owns { all.push(info(o.id, o.source, true)) }
+            let all = look_list(mut owns)
             let _ = news.try_send(.Looks(all))
             wake()
         }
@@ -186,7 +291,10 @@ pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Cha
         let still = quiet_since != 0 && t - quiet_since > 4_000_000_000
         let nap: u64 = if !on || visual.is_empty() && drawn > 0 { 3_600_000_000_000 } else if still || MacAny.visible() == 0 { 200_000_000 } else if next > t { next - t } else { 0 }
         // Own files are looked after while one is on the screen.
-        if on { nap = std.num.min(nap, 500_000_000) } else if rest_at != 0 {
+        if on && hidden_since != 0 && MacAny.visible() == 0 {
+            // Restoration sends Reveal. The timeout is a fallback if a window change was coalesced.
+            nap = 1_000_000_000
+        } else if on { nap = std.num.min(nap, 500_000_000) } else if rest_at != 0 {
             if t >= rest_at {
                 rest_at = 0
                 stage.rest()
@@ -202,8 +310,12 @@ pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Cha
             stale = true
             match x {
                 .Quit => return
+                .Reveal => {}
                 .Off => {
                     on = false
+                    hidden_since = 0
+                    trimmed = false
+                    ring.with { mut r => r.watch(false) }
                     stage.close()
                     if std.os.target() is .Linux { stage.rest() }
                     frame.with { mut f => f = Frame { n: f.n + 1 } }
@@ -213,7 +325,6 @@ pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Cha
                     // Nothing of it stays while nobody looks.
                     hand = Hand { ear: [], turn: 0, heard: 0, part: [] }
                     visual = []
-                    given = []
                     MacAny.give_back()
                     rest_at = std.sys.Clock.now() + 500_000_000
                 }
@@ -225,6 +336,7 @@ pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Cha
                         if !look.is_empty() { id = look }
                     }
                     on = w > 0 && h > 0
+                    ring.with { mut r => r.watch(on && hidden_since == 0) }
                     if hand.ear.is_empty() { hand.ear.push(visuals.Ear.new()) }
                     size = (w, h)
                     quiet_since = 0
@@ -240,27 +352,27 @@ pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Cha
             quiet_since = 0
             m = std.Result.ok(inbox.try_recv())
         }
-        if !on { continue }
+        if !on {
+            watch.close()
+            continue
+        }
         t = std.sys.Clock.now()
-        if t - looked > 700_000_000 {
+        if t - looked > 700_000_000 && MacAny.visible() != 0 {
             looked = t
-            let fresh = own_files(dir, owns)
-            let same = fresh.len() == owns.len()
-            if same { for i in 0..fresh.len() { if fresh[i].id != owns[i].id || fresh[i].at != owns[i].at { same = false } } }
-            if !same {
-                owns = fresh
+            if watch.due(dir, t) && refresh_own(dir, mut owns) {
                 tell = true
-                if id.starts_with("own:") { anew = true }
+                if id.starts_with("own:") && !owns.any({ o => o.id == id && o.listed is .Some(_) }) { anew = true }
             }
         }
         if anew || visual.is_empty() && drawn == 0 {
-            let source = visuals.built_in(id) ?? ""
-            for o in owns { if o.id == id { source = o.source.clone() } }
+            let own: Option<u64> = if id.starts_with("own:") { owns.find_index({ o => o.id == id }) } else { .None }
+            let source = if own is .Some(i) { owns[i].text(dir) } else { visuals.built_in(id) ?? "" }
             if source.is_empty() { source = visuals.built_in("melt") ?? "" }
             stale = true
             // One with a fault in it leaves the last good one standing.
             try {
-                let v = visuals.Visual.read(source)?
+                let v = visuals.Visual.read(source, std.os.target() is .Linux)?
+                if own is .Some(i) { owns[i].rendered(v) }
                 if !stage.is_empty() { stage.change(v)? }
                 // Lines begin with all their pixels, the soft ones where they were or where they begin.
                 let first = if v.crisp() { 0u64 } else if visual.is_empty() || visual[0].crisp() { SOFT_FIRST } else { scale }
@@ -275,18 +387,44 @@ pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Cha
             }
             // With none before it, one that surely works stands in; without even that there is nothing to try again and again.
             if visual.is_empty() {
-                if (try visuals.Visual.read(visuals.built_in("melt") ?? "")).ok() is .Some(v) { visual = [v] } else { drawn += 1 }
+                if (try visuals.Visual.read(visuals.built_in("melt") ?? "", std.os.target() is .Linux)).ok() is .Some(v) { visual = [v] } else { drawn += 1 }
             }
             wake()
+        }
+        if std.os.target() is .Windows && MacAny.visible() == 0 {
+            if hidden_since == 0 {
+                hidden_since = t
+                ring.with { mut r => r.watch(false) }
+            }
+            if !trimmed && t - hidden_since >= 15_000_000_000 {
+                stage.idle()
+                trimmed = true
+            }
+            // A new device costs seconds of driver work. Only drop it after half an hour away.
+            if stage.under() && t - hidden_since >= 1_800_000_000_000 {
+                stage.suspend(!visual.is_empty() && visual[0].keeps())
+                drawn = 0 // A paused visual also needs a first picture when the window comes back.
+            }
+            rested = true
+            continue
+        }
+        if hidden_since != 0 {
+            hidden_since = 0
+            ring.with { mut r => r.watch(true) }
         }
         let state = now.with { mut n => n }
         if state.playing { quiet_since = 0 } else if quiet_since == 0 { quiet_since = t }
         if (quiet_since != 0 && t - quiet_since > 4_000_000_000 && drawn > 0) || MacAny.visible() == 0 || visual.is_empty() {
-            hand.listen(state, t, ring, 0.0, 0.0)
+            if !trimmed && quiet_since != 0 && t - quiet_since >= 15_000_000_000 {
+                stage.idle()
+                trimmed = true
+            }
+            // There is no picture to analyse. The ring still holds the most recent half second on return.
             rested = true
             continue
         }
         if t < next { continue }
+        trimmed = false
         // Sixty a second; after a late one the beat starts anew.
         next = if t > next + 33_000_000 * every { t + 16_666_667 * every } else { next + 16_666_667 * every }
         let w = std.num.max((size.0.to_f64() * SCALES[scale]).to_u64(), 64)
@@ -328,10 +466,11 @@ pub fn screen_on(dir: str, inbox: std.sync.Channel<ToScreen>, news: std.sync.Cha
             let s = hand.ear[0].signals()
             s.pace = every.to_f32()
             if stale || anew {
-                given = dressed(visual[0], set, tokens)
+                let given = dressed(visual[0], set, tokens)
+                visual[0].configure(given, tokens)?
                 stale = false
             }
-            let params = visual[0].pack(given, tokens, s)?
+            let params = visual[0].current(s)?
             let k = textures[drawn % 3]
             let took = stage.draw(hand.ear[0], params, clock.to_f32(), k, textures[drawn % 3 + 3])?
             drawn += 1

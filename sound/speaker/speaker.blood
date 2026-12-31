@@ -70,6 +70,11 @@ pub fn Speaker.silent(room: u64) -> Speaker needs { Mac } fails { Error } {
     Speaker { handle }
 }
 
+/// An explicit play is waiting on a stream. Prepare the Windows output without starting it.
+pub fn Speaker.prepare(s: Speaker) needs { Mac } {
+    if std.os.target() is .Windows { Mac.speaker_prepare(s.handle) }
+}
+
 /// Fades out if it is playing, and lets the device go.
 pub fn Speaker.close(move s: Speaker) needs { Mac } {
     let Speaker { handle } = s

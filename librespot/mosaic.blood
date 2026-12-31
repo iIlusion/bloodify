@@ -5,33 +5,91 @@ namespace librespot
 /// when its songs come from fewer albums, none when nothing is known. Ask for a few lists at a time, when they come into
 /// sight. What was found is kept until the list changes, so asking again costs nothing.
 pub fn Session.album_covers(mut s: Session, lists: Vec<Shelf>) -> Vec<Vec<str>> needs { World } fails { Error } {
-    // Most show four albums within a few songs; only the rest is looked at further.
     for depth in [12u64, 100] {
-        let open: Vec<Shelf> = []
-        for l in lists {
-            let known = if s.mosaics.get_view(l.uri) is .Some(m) { m.0 == l.revision && (m.1.len() == 4 || depth == 12) } else { false }
-            if !known && (depth == 12 || l.length > 12) { open.push(l.clone()) }
+        let batch = s.cover_batch(lists, depth)
+        let first = s.cover_lists(batch)
+        let next = s.cover_tracks(mut batch, move first)
+        s.keep_covers(batch, move next)?
+    }
+    s.known_covers(lists)
+}
+
+/// A small number of playlists waiting for their own picture. First request
+/// the track positions, then choose artwork from the corresponding metadata.
+pub struct CoverBatch {
+    priv depth: u64
+    priv open: Vec<Shelf> = []
+    priv firsts: Vec<Vec<Uri>> = []
+}
+
+pub fn Session.cover_batch(s: Session, lists: Vec<Shelf>, depth: u64) -> CoverBatch {
+    let b = CoverBatch { depth }
+    for l in lists {
+        let known = if s.mosaics.get_view(l.uri) is .Some(m) { m.0 == l.revision && (depth == 12 || m.1.len() == 4 || (!m.0.is_empty() && !m.1.is_empty())) } else { false }
+        if !known && (depth == 12 || l.length > 12) { b.open.push(l.clone()) }
+    }
+    b
+}
+
+pub fn Session.cover_lists(mut s: Session, batch: CoverBatch) -> Reading needs { World } {
+    group_ahead(mut s, [list_ask(l.uri, 0, batch.depth) for l in batch.open])
+}
+
+pub fn Session.cover_tracks(mut s: Session, mut batch: CoverBatch, move reading: Reading) -> Reading needs { World } {
+    if batch.open.is_empty() { reading.drop(); return Reading {} }
+    batch.firsts = first_songs(mut s, [l.uri for l in batch.open], batch.depth, move reading)
+    let all: Vec<Uri> = []
+    for f in batch.firsts { for u in f { all.push(u) } }
+    s.records_ahead(all)
+}
+
+/// Four distinct images suffice. Do not construct tracks, artists or file
+/// lists for a picture, or parse rows beyond the four selected images.
+pub fn Session.keep_covers(mut s: Session, batch: CoverBatch, move reading: Reading) needs { World } fails { Error } {
+    if batch.open.is_empty() { reading.drop(); return }
+    let found = records(mut s, [], move reading)?
+    for i in 0..batch.open.len() {
+        let shelf = batch.open[i]
+        let covers = mosaic_of(batch.firsts[i], found)?
+        // A short sample may still grow to a mosaic. Only memoize a final
+        // result, so a one-album playlist is not read again on every visit.
+        if covers.len() < 4 {
+            if batch.depth == 12 && shelf.length > 12 { continue }
+            covers.truncate(1)
         }
-        if open.is_empty() { continue }
-        let firsts = first_songs(mut s, [l.uri for l in open], depth)
-        let all: Vec<Uri> = []
-        for f in firsts { for u in f { all.push(u) } }
-        let found = s.tracks(all)?
-        let at: u64 = 0
-        for i in 0..open.len() {
-            let covers: Vec<str> = []
-            for _ in firsts[i] {
-                if found[at] is .Some(t) {
-                    let c = middle_cover(t.covers)
-                    if !c.is_empty() && covers.len() < 4 && !covers.contains(c) { covers.push(c) }
-                }
-                at += 1
-            }
-            if covers.len() < 4 && (depth == 100 || open[i].length <= 12) { covers.truncate(1) }
-            s.mosaics.insert(open[i].uri, (open[i].revision.clone(), covers))
+        s.mosaics.insert(shelf.uri, (shelf.revision.clone(), covers))
+    }
+}
+
+pub fn Session.known_covers(s: Session, lists: Vec<Shelf>) -> Vec<Vec<str>> {
+    [if s.mosaics.get_view(l.uri) is .Some(m) { m.1.clone() } else { [] } for l in lists]
+}
+
+priv fn mosaic_of(uris: Vec<Uri>, found: Map<Uri, Vec<u8>>) -> Vec<str> fails { Error } {
+    let covers: Vec<str> = []
+    for u in uris {
+        let .Some(b) = found.get_view(u) else { continue }
+        let c = cover_from(u, b.view_of())?
+        if !c.is_empty() && !covers.contains(c) {
+            covers.push(move c)
+            if covers.len() == 4 { break }
         }
     }
-    [if s.mosaics.get_view(l.uri) is .Some(m) { m.1.clone() } else { [] } for l in lists]
+    covers
+}
+
+priv fn cover_from(uri: Uri, data: [u8]) -> str fails { Error } {
+    let covers: Vec<Cover> = []
+    for p in parts(data, DOING_TRACKS)? {
+        if uri.kind is .Track && p.n == 3 {
+            let album = cut(data, p)
+            for q in parts(album, DOING_TRACKS)? {
+                if q.n == 17 { read_covers(cut(album, q), mut covers)? }
+            }
+        }
+        if uri.kind is .Episode && p.n == 68 { read_covers(cut(data, p), mut covers)? }
+    }
+    middle_cover(covers)
 }
 
 /// The address of one picture made by Spotify of four covers from `album_covers`; "" when there are not four.
@@ -46,8 +104,8 @@ pub fn mosaic_address(four: Vec<str>) -> str {
 }
 
 /// The songs among the first `count` rows of each list; none for a list that can not be read.
-priv fn first_songs(mut s: Session, uris: Vec<Uri>, count: u64) -> Vec<Vec<Uri>> needs { World } {
-    let all: Result<Vec<Vec<u8>>, Error> = try ask_many(mut s, [list_ask(u, 0, count) for u in uris])
+priv fn first_songs(mut s: Session, uris: Vec<Uri>, count: u64, move reading: Reading) -> Vec<Vec<Uri>> needs { World } {
+    let all: Result<Vec<Vec<u8>>, Error> = try group_result(mut s, move reading)
     let out: Vec<Vec<Uri>> = []
     for i in 0..uris.len() {
         // One that is gone must not hide the others.

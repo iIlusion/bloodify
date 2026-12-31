@@ -85,8 +85,12 @@ priv fn lace(len: u64) -> Vec<u8> {
     out
 }
 
-/// Writes the song's packets anew, one to a page. The first frame is said to be `start`, the last `end`.
+/// Writes the song's packets anew. The first frame is said to be `start`, the last `end`.
 priv fn one_to_a_page(all: Vec<Vec<u8>>, serial: u32, start: i64, end: i64) -> Vec<u8> fails { Error } {
+    repaginate(all, serial, start, end, 1)?
+}
+
+priv fn repaginate(all: Vec<Vec<u8>>, serial: u32, start: i64, end: i64, group: u64) -> Vec<u8> fails { Error } {
     let out: Vec<u8> = []
     let ident = read_ident(all[0])?
     let padded: Vec<u8> = []
@@ -95,6 +99,9 @@ priv fn one_to_a_page(all: Vec<Vec<u8>>, serial: u32, start: i64, end: i64) -> V
     let setup = read_setup(ident, padded, 0, all[2].len())?
     let place = start
     let last: u64 = 0
+    let sequence: u32 = 0
+    let body: Vec<u8> = []
+    let lacing: Vec<u8> = []
     for i in 0..all.len() {
         if i > 2 {
             let p: Vec<u8> = []
@@ -109,7 +116,14 @@ priv fn one_to_a_page(all: Vec<Vec<u8>>, serial: u32, start: i64, end: i64) -> V
         let is_last = i + 1 == all.len()
         let flags: u8 = if i == 0 { 2 } else if is_last { 4 } else { 0 }
         let granule = if i < 3 { 0 } else if is_last { end } else { place }
-        push_page(mut out, flags, granule, serial, i.to_u32(), lace(all[i].len()), all[i])
+        body.push_bytes(all[i])
+        lacing.push_bytes(lace(all[i].len()))
+        if i < 3 || is_last || (i - 2) % group == 0 {
+            push_page(mut out, flags, granule, serial, sequence, lacing, body)
+            sequence += 1
+            body.clear()
+            lacing.clear()
+        }
     }
     out
 }
@@ -272,6 +286,46 @@ test "skip_to lands on the frame" {
         d.finish()
         while d.next(mut out)? != .End {}
         assert same(out, whole[2 * target..12000])
+    }
+}
+
+test "seeking before and after reading the headers gives exactly the continuous samples" {
+    let data = repaginate(packets(song()?), 5, 0, 6000, 3)?
+    let whole = play(data, 53).samples
+    assert whole.len() == 12000
+    let page = find_page(data, 0) ?? fail Error.NoStream
+    for _ in 0..3 { page = find_page(data, page.at + page.len) ?? fail Error.NoStream }
+    let first = page.at
+    while find_page(data, page.at + page.len) is .Some(p) { page = p }
+    assert first < page.at
+    let d = Decoder.new()
+    for at in [first, first + 1, page.at, data.len() - 1, 0] {
+        for target in [1u64, 575, 2048, 5400, 5999, 6000] {
+            let j = Seek { frame: target, offset: at }
+            let warm = d.info().is_some()
+            let read = j.start(mut d)
+            assert read == (if warm { at } else { 0 })
+            let out: Vec<f32> = []
+            let jumps: u64 = 0
+            loop {
+                let step = d.next(mut out)?
+                if j.redirect(mut d, step, data.len(), read) is .Some(n) {
+                    jumps += 1
+                    assert jumps <= 5
+                    out.clear()
+                    read = n
+                    continue
+                }
+                if step is .End { break }
+                if step is .NeedMore {
+                    if read == data.len() { d.finish(); continue }
+                    let end = std.num.min(read + 63, data.len())
+                    d.feed(data[read..end])
+                    read = end
+                }
+            }
+            assert same(out, whole[2 * target..12000])
+        }
     }
 }
 

@@ -14,6 +14,68 @@ priv fn drawn(v: visuals.Visual, ear: visuals.Ear, w: u64, h: u64, times: u64) -
 
 priv fn near(a: u8, b: u8) -> bool { a.to_i32() - b.to_i32() <= 1 && b.to_i32() - a.to_i32() <= 1 }
 
+test "switching sound buffer sizes preserves the rendered pixels" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Gpu } {
+        let ear = visuals.Ear.new()
+        ear.hear(visuals.songs.tone(440.0, 2.0, 0.4, 1.0))
+        let plain = visuals.Visual.read("fn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f(0.25); }")?
+        let s = Stage.open(plain, 64, 4)?
+        defer Stage.close(move s)
+        let out: Vec<u8> = []
+        let previous: Vec<u8> = []
+        for code in ["spectrum (uv.x)", "abs(wave(uv.x))", "past (uv.x, 0.3)", "0.25", "past(uv.x, 0.3)"] {
+            let v = visuals.Visual.read("fn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f($code); }")?
+            s.change(v)?
+            let _ = s.draw(ear, v.pack([], [], ear.signals())?, 0.0, .None)?
+            s.pixels(mut out)
+            let high: u8 = 0
+            for k in 0u64..64 { high = std.num.max(high, out[k * 4]) }
+            if code == "0.25" { assert near(high, 64) } else { assert high > 92 }
+            if code == "past (uv.x, 0.3)" { previous = out.clone() }
+            if code == "past(uv.x, 0.3)" {
+                for k in 0..out.len() { assert near(out[k], previous[k]) }
+            }
+        }
+    }
+}
+
+test "switching controls resizes the uniforms and rejects stale values" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Gpu } {
+        let plain = visuals.Visual.read("fn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f(0.25); }")?
+        let colour = visuals.Visual.read("struct Params {
+  // @color default(#ff8800)
+  ink: vec3f,
+  // @range(0, 2) default(1)
+  speed: f32
+}
+fn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f(params.ink.r * params.speed, 0.0, 0.0, 1.0); }")?
+        let s = Stage.open(plain, 32, 8)?
+        defer Stage.close(move s)
+        let ear = visuals.Ear.new()
+        let small = plain.pack([], [], ear.signals())?
+        let large = colour.pack([], [], ear.signals())?
+        assert small.len() == plain.uniform_bytes() && large.len() == colour.uniform_bytes()
+        assert large.len() > small.len()
+        let out: Vec<u8> = []
+        for _ in 0u64..2 {
+            s.change(colour)?
+            match try s.draw(ear, small, 0.0, .None) {
+                .Err(e) => { assert e.why.contains("parameters") }
+                .Ok(_) => { assert false }
+            }
+            let _ = s.draw(ear, large, 0.0, .None)?
+            s.pixels(mut out)
+            assert near(out[2], 255) && near(out[0], 0)
+            s.change(plain)?
+            let _ = s.draw(ear, small, 0.0, .None)?
+            s.pixels(mut out)
+            assert near(out[2], 64) && near(out[0], 64)
+        }
+    }
+}
+
 test "a colour comes out as it went in, the first row on top" {
     // Elsewhere there is no Direct3D to link with.
     if !(std.os.target() is .Windows) { return }
@@ -24,6 +86,29 @@ test "a colour comes out as it went in, the first row on top" {
         assert near(p[0], 0) && near(p[1], 128) && near(p[2], 255)
         let last = (31 * 64 + 63) * 4
         assert near(p[last], 253) && near(p[last + 2], 0)
+    }
+}
+
+test "a visual that starts using glow sees the last unblurred frame at every level" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Gpu } {
+        let plain = visuals.Visual.read("fn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f(0.25, 0.75, 0.0, 0.5); }")?
+        let blur = visuals.Visual.read("fn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f(last(uv).r, glow(uv, 0.75).g, glow(uv, 0.5).a, 1.0); }")?
+        let s = Stage.open(plain, 89, 53)?
+        defer Stage.close(move s)
+        let ear = visuals.Ear.new()
+        let out: Vec<u8> = []
+        for count in 1u64..4 {
+            s.change(plain)?
+            for _ in 0..count { let _ = s.draw(ear, plain.pack([], [], ear.signals())?, 0.0, .None)? }
+            s.change(blur)?
+            if count == 2 { s.idle() }
+            let _ = s.draw(ear, blur.pack([], [], ear.signals())?, 0.0, .None)?
+            s.pixels(mut out)
+            for i in 0..(s.width * s.height) {
+                assert near(out[i * 4], 128) && near(out[i * 4 + 1], 191) && near(out[i * 4 + 2], 64)
+            }
+        }
     }
 }
 
@@ -149,6 +234,24 @@ test "what is too slow is refused, not drawn" {
             .Ok(_) => { assert false }
         }
         assert s.count == 0
+    }
+}
+
+test "a sleeping stage retains feedback and releases it after use" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Gpu } {
+        defer Gpu.rest()
+        let v = visuals.Visual.read("fn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f(last(uv).a, 0.0, 0.0, 0.75); }")?
+        let ear = visuals.Ear.new()
+        let params = v.pack([], [], ear.signals())?
+        let first = Stage.open(v, 769, 503)?
+        let made = try first.draw(ear, params, 0.0, .None)
+        Stage.suspend(move first, true)
+        assert made.is_ok()
+        let resumed = drawn(v, ear, 100, 56, 1)?
+        assert near(resumed[(28 * 100 + 50) * 4 + 2], 191)
+        let fresh = drawn(v, ear, 100, 56, 1)?
+        assert near(fresh[(28 * 100 + 50) * 4 + 2], 0)
     }
 }
 

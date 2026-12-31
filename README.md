@@ -2,7 +2,9 @@
 
 **English** · [Português](README.pt-BR.md)
 
-A Spotify player with **Windows first**, and for Mac and Linux too. It plays your Spotify library and the songs on your computer, and turns into a full-window visualizer. The whole app is 6 to 7 MB.
+A Spotify player with **Windows first**, and for Mac and Linux too. It plays your Spotify library and the songs on your computer, and turns into a full-window visualizer. The local Windows build takes about 5.1 MiB including fonts and licenses.
+
+[Spotify features still missing](docs/spotify-vs-bloodify.pt-BR.md) · [Windows benchmarks and how to repeat them](docs/desempenho-windows.pt-BR.md) (both in Portuguese)
 
 ## Why this fork
 
@@ -21,7 +23,7 @@ Fixes that help the original as well are offered to it.
 
 ## Download
 
-Everything is on the page of the [latest release](https://github.com/iIlusion/bloodify/releases/latest), built by GitHub from this source. You need Spotify Premium for Spotify's songs; songs on your computer play without an account.
+The [latest release](https://github.com/iIlusion/bloodify/releases/latest) lists the available builds and checksums. Playing Spotify tracks requires Spotify Premium. You can play local files without an account.
 
 | | File | Needs |
 | --- | --- | --- |

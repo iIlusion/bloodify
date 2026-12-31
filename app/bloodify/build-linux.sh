@@ -20,12 +20,13 @@ echo "Building bloodify.programs.main (release)..."
 blood build --release --opt z --lto full bloodify.programs.main -o "$new/bloodify"
 
 echo "Copying fonts..."
-cp app/bloodify/fonts/*.ttf app/bloodify/fonts/*.txt "$new/fonts/"
+# SerifGeist uses the serif title. Only the screenshot program needs geist-title.
+cp app/bloodify/fonts/{geist-{regular,medium,half,bold},serif-title}.ttf app/bloodify/fonts/*.txt "$new/fonts/"
 
 echo "Building NOTICES.txt..."
 {
   cat NOTICE
-  for f in LICENSE librespot/NOTICE vorbis/NOTICE app/bloodify/NOTICE app/bloodify/fonts/*-OFL.txt licenses/*; do
+  for f in LICENSE librespot/NOTICE vorbis/NOTICE app/bloodify/NOTICE licenses/*; do
     printf '\n\n======== %s ========\n\n' "$f"
     cat "$f"
   done

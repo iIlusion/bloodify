@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,12 +26,10 @@ static wchar_t *wide(const uint8_t *p, size_t n) {
     if (w && k) MultiByteToWideChar(CP_UTF8, 0, (const char *)p, (int)n, w, k);
     return w;
 }
-static size_t give(const wchar_t *s, uint8_t *out, size_t cap) {
-    char b[2048];
-    int k = WideCharToMultiByte(CP_UTF8, 0, s, -1, b, sizeof b, NULL, NULL);
-    if (k <= 1 || (size_t)(k - 1) >= cap) return 0;
-    memcpy(out, b, (size_t)k - 1);
-    return (size_t)k - 1;
+static size_t give_part(const wchar_t *s, size_t n, uint8_t *out, size_t cap) {
+    if (!n || n > INT_MAX || cap < 2) return 0;
+    int room = cap - 1 > INT_MAX ? INT_MAX : (int)(cap - 1);
+    return (size_t)WideCharToMultiByte(CP_UTF8, 0, s, (int)n, (char *)out, room, NULL, NULL);
 }
 static bool begin(LPTHREAD_START_ROUTINE f, void *arg) {
     HANDLE t = CreateThread(NULL, 0, f, arg, 0, NULL);
@@ -38,14 +37,14 @@ static bool begin(LPTHREAD_START_ROUTINE f, void *arg) {
     return t != NULL;
 }
 
-// ---- HTTPS. Each request has a thread of its own, which lets go of it by itself after the owner has.
+// ---- HTTPS. The worker keeps one reference, even if its owner lets go before the reply.
 
 static _Atomic int64_t under_way;
 
 typedef struct {
     SRWLOCK lock;
     CONDITION_VARIABLE news;
-    int owners;
+    _Atomic int owners;
     wchar_t *method, *url, *headers;
     uint8_t *body;
     DWORD body_len, timeout;
@@ -73,12 +72,15 @@ static HINTERNET shared(void) {
     return s;
 }
 
+// Only the worker needs the request arguments. The response may be held
+// while the player is paused or while an earlier page is being processed.
+static void free_input(Request *q) {
+    free(q->method); free(q->url); free(q->headers); free(q->body);
+}
+
 static void let_go(Request *q) {
-    AcquireSRWLockExclusive(&q->lock);
-    int left = --q->owners;
-    ReleaseSRWLockExclusive(&q->lock);
-    if (left) return;
-    free(q->method); free(q->url); free(q->headers); free(q->body); free(q->data); free(q->raw);
+    if (--q->owners) return;
+    free(q->data); free(q->raw);
     free(q);
 }
 
@@ -118,21 +120,43 @@ static HINTERNET open_request(const wchar_t *method, const wchar_t *url, HINTERN
     return r;
 }
 
+// Reader and writer share this buffer. Reclaim a consumed prefix only
+// under pressure and only if that moves at most as much as was taken.
+static bool reserve_reply(Request *q, size_t n) {
+    if (n <= q->room - q->len) return true;
+    if (q->taken && q->taken >= q->len - q->taken) {
+        q->len -= q->taken;
+        memmove(q->data, q->data + q->taken, q->len);
+        q->taken = 0;
+        if (n <= q->room - q->len) return true;
+    }
+    if (n > SIZE_MAX - q->len) return false;
+    size_t need = q->len + n;
+    size_t room = need;
+    if (need >= 4096) {
+        room = 8192;
+        while (room < need && room <= SIZE_MAX / 2) room *= 2;
+        if (room < need) room = need;
+    } else if (need < 1024) room = need * 2;
+    uint8_t *more = realloc(q->data, room);
+    if (!more) return false;
+    q->data = more;
+    q->room = room;
+    return true;
+}
+
 static bool add_piece(Request *q, HINTERNET r, DWORD *code) {
-    uint8_t b[32768];
+    uint8_t b[8192];
     DWORD n = 0;
-    // Asks first, as a read alone would wait until all of `b` is full.
+    // Ask first. A read alone could wait for a full buffer.
     if (!WinHttpQueryDataAvailable(r, &n)) { *code = GetLastError(); return false; }
     if (!n) return false;
-    if (!WinHttpReadData(r, b, n < sizeof b ? n : sizeof b, &n)) { *code = GetLastError(); return false; }
+    if (n > 8192) n = 8192;
+    if (!WinHttpReadData(r, b, n, &n)) { *code = GetLastError(); return false; }
     if (!n) return false;
     AcquireSRWLockExclusive(&q->lock);
     bool ok = !q->dropped;
-    if (ok && q->len + n > q->room) {
-        size_t room = (q->len + n) * 2;
-        uint8_t *more = realloc(q->data, room);
-        if (more) { q->data = more; q->room = room; } else { ok = false; *code = ERROR_NOT_ENOUGH_MEMORY; }
-    }
+    if (ok && !reserve_reply(q, n)) { ok = false; *code = ERROR_NOT_ENOUGH_MEMORY; }
     if (ok) { memcpy(q->data + q->len, b, n); q->len += n; }
     WakeAllConditionVariable(&q->news);
     ReleaseSRWLockExclusive(&q->lock);
@@ -164,6 +188,7 @@ static DWORD WINAPI run_request(void *arg) {
     }
     if (r) WinHttpCloseHandle(r);
     if (host) WinHttpCloseHandle(host);
+    free_input(q);
     AcquireSRWLockExclusive(&q->lock);
     if (code) explain(code, q->why, 256);
     q->done = true;
@@ -172,6 +197,18 @@ static DWORD WINAPI run_request(void *arg) {
     ReleaseSRWLockExclusive(&q->lock);
     let_go(q);
     return 0;
+}
+
+// A synchronous WinHTTP call can wait on the network. Let Windows reuse
+// a worker rather than creating a fresh thread for every range.
+static void CALLBACK request_ready(PTP_CALLBACK_INSTANCE instance, void *arg) {
+    CallbackMayRunLong(instance);
+    run_request(arg);
+}
+
+static bool submit_request(Request *q) {
+    if (TrySubmitThreadpoolCallback(request_ready, q, NULL)) return true;
+    return begin(run_request, q);
 }
 
 // Headers are lines of "Name: value". 0 when the address can not be read.
@@ -191,16 +228,17 @@ uint64_t bm_http_start(const uint8_t *method, size_t mn, const uint8_t *url, siz
     if (h) for (size_t i = 0; i < hn; i++) { if (headers[i] == '\n') h[k++] = '\r'; h[k++] = headers[i]; }
     q->headers = h ? wide(h, k) : NULL;
     free(h);
-    q->body = malloc(bn + 1);
+    if (bn && bn < MAXDWORD) q->body = malloc(bn);
     q->body_len = (DWORD)bn;
     q->timeout = timeout_ms;
-    bool ok = q->method && q->url && q->headers && q->body && (!_wcsnicmp(q->url, L"https://", 8) || !_wcsnicmp(q->url, L"http://", 7)) && bn < MAXDWORD;
+    bool ok = q->method && q->url && q->headers && (!bn || q->body) && (!_wcsnicmp(q->url, L"https://", 8) || !_wcsnicmp(q->url, L"http://", 7)) && bn < MAXDWORD;
     if (ok && bn) memcpy(q->body, body, bn);
     if (ok) {
         under_way++;
-        if (begin(run_request, q)) return (uint64_t)(uintptr_t)q;
+        if (submit_request(q)) return (uint64_t)(uintptr_t)q;
         under_way--;
     }
+    free_input(q);
     q->owners = 1;
     let_go(q);
     return 0;
@@ -226,32 +264,45 @@ int32_t bm_http_status(uint64_t h) {
 }
 size_t bm_http_header(uint64_t h, const uint8_t *name, size_t nn, uint8_t *out, size_t cap) {
     Request *q = of(h);
-    wchar_t *want = wide(name, nn);
-    size_t n = want ? wcslen(want) : 0, got = 0;
+    // Most header names are short. Compare in place and leave the response
+    // immutable under the shared lock, even for readers on different threads.
+    if (!nn || nn > INT_MAX) return 0;
+    wchar_t tiny[48];
+    int count = MultiByteToWideChar(CP_UTF8, 0, (const char *)name, (int)nn, tiny, 48);
+    wchar_t *want = count ? tiny : wide(name, nn);
+    size_t n = count ? (size_t)count : want ? wcslen(want) : 0, got = 0;
     AcquireSRWLockShared(&q->lock);
     for (wchar_t *at = q->raw; n && at && *at && !got;) {
         wchar_t *end = wcsstr(at, L"\r\n");
         if (!end) break;
-        if (!_wcsnicmp(at, want, n) && at[n] == L':') {
+        if ((size_t)(end - at) > n && at[n] == L':' && !_wcsnicmp(at, want, n)) {
             wchar_t *v = at + n + 1;
             while (*v == L' ') v++;
-            *end = 0;
-            got = give(v, out, cap);
-            *end = L'\r';
+            got = give_part(v, (size_t)(end - v), out, cap);
         }
         at = end + 2;
     }
     ReleaseSRWLockShared(&q->lock);
-    free(want);
+    if (want != tiny) free(want);
     return got;
 }
 size_t bm_http_why(uint64_t h, uint8_t *out, size_t cap) {
     Request *q = of(h);
     AcquireSRWLockShared(&q->lock);
-    size_t n = give(q->why, out, cap);
+    size_t n = give_part(q->why, wcslen(q->why), out, cap);
     ReleaseSRWLockShared(&q->lock);
     return n;
 }
+// Only the consumer takes bytes. The producer may append or compact,
+// but it cannot shorten the unread part between this look and take.
+size_t bm_http_ready(uint64_t h) {
+    Request *q = of(h);
+    AcquireSRWLockShared(&q->lock);
+    size_t n = q->len - q->taken;
+    ReleaseSRWLockShared(&q->lock);
+    return n;
+}
+
 // Hands over what has come, at most `cap` bytes.
 size_t bm_http_take(uint64_t h, uint8_t *out, size_t cap) {
     Request *q = of(h);
@@ -517,14 +568,37 @@ size_t bm_os_version(uint8_t *out, size_t cap) {
 
 // ---- files that may go at any time
 
+typedef struct Staged Staged;
 typedef struct {
     HANDLE h;
+    Staged *staged;
+    CONDITION_VARIABLE staged_done;
     wchar_t *folder, name[46];
     uint64_t most, own; // `own`: what it takes up itself
     _Atomic int owners;
     _Atomic int64_t waiting; // bytes on their way to the disk
     _Atomic bool refused;    // full, or not to be written
 } File;
+
+// At most one upcoming cache piece per reader, still in its on-disk form.
+// The queue lock also protects publication and invalidation of this slot.
+struct Staged {
+    File *file;
+    uint64_t at;
+    size_t n;
+    bool ready, ok;
+    uint8_t data[];
+};
+
+static void forget_staged(File *f) {
+    // A reader still in flight owns a reference and frees its own allocation.
+    if (f->staged && f->staged->ready) free(f->staged);
+    f->staged = NULL;
+}
+
+static bool intersects(uint64_t at, size_t n, const Staged *p) {
+    return n && (at <= p->at ? p->at - at < n : at - p->at < p->n);
+}
 
 // One thread does all writing, making room and removing, in the order it was asked for.
 typedef struct Job {
@@ -543,6 +617,7 @@ static Job *g_jobs, **g_jobs_last = &g_jobs;
 
 static void close_file(File *f) {
     if (--f->owners) return;
+    free(f->staged);
     if (f->h != INVALID_HANDLE_VALUE) CloseHandle(f->h);
     free(f->folder);
     free(f);
@@ -553,11 +628,15 @@ static DWORD WINAPI work(void *arg) {
     for (;;) {
         AcquireSRWLockExclusive(&g_jobs_lock);
         while (!g_jobs) SleepConditionVariableSRW(&g_jobs_news, &g_jobs_lock, INFINITE, 0);
+        // There is one writer. Keep its job visible to readers until the write
+        // has completed, without holding the queue lock across filesystem calls.
         Job *j = g_jobs;
-        if (!(g_jobs = j->next)) g_jobs_last = &g_jobs;
         ReleaseSRWLockExclusive(&g_jobs_lock);
         HANDLE done = j->done;
         j->run(j);
+        AcquireSRWLockExclusive(&g_jobs_lock);
+        if (!(g_jobs = j->next)) g_jobs_last = &g_jobs;
+        ReleaseSRWLockExclusive(&g_jobs_lock);
         if (j->file) close_file(j->file);
         free(j->folder);
         free(j);
@@ -568,6 +647,8 @@ static bool later(Job *j) {
     static bool runs;
     AcquireSRWLockExclusive(&g_jobs_lock);
     if (!runs) runs = begin(work, NULL);
+    if (runs && j->file && j->file->staged && (intersects(j->at, j->n, j->file->staged) ||
+        intersects(j->mark_at, j->mn, j->file->staged))) forget_staged(j->file);
     if (runs) { j->next = NULL; *g_jobs_last = j; g_jobs_last = &j->next; }
     bool ok = runs;
     WakeConditionVariable(&g_jobs_news);
@@ -693,7 +774,91 @@ static bool put_all(HANDLE h, uint64_t at, const uint8_t *d, size_t n) {
     }
     return true;
 }
-int32_t bm_disk_get(uint64_t h, uint64_t at, uint8_t *out, size_t n) { return get_all(file_of(h)->h, at, out, n); }
+// A queued piece is already readable, even while the writer is in WriteFile.
+// The caller holds the queue lock. A replacement of the same piece comes last.
+static Job *queued_piece(File *f, uint64_t at, size_t n) {
+    Job *latest = NULL;
+    if (n && f->waiting) {
+        for (Job *j = g_jobs; j; j = j->next)
+            if (j->file == f && j->at == at && j->n == n) latest = j;
+    }
+    return latest;
+}
+
+static void CALLBACK stage_piece(PTP_CALLBACK_INSTANCE instance, void *context) {
+    (void)instance;
+    Staged *p = context;
+    File *f = p->file;
+    p->ok = get_all(f->h, p->at, p->data, p->n);
+    AcquireSRWLockExclusive(&g_jobs_lock);
+    if (f->staged == p) {
+        p->ready = true;
+        WakeConditionVariable(&f->staged_done);
+    } else free(p);
+    ReleaseSRWLockExclusive(&g_jobs_lock);
+    close_file(f);
+}
+
+// Called only with other audio still available. Zero defers this speculative
+// read. Seeking or running out of bytes can always go straight to bm_disk_get.
+int32_t bm_disk_prepare(uint64_t h, uint64_t at, size_t n) {
+    if (!n || n > 65536) return 1;
+    File *f = file_of(h);
+    AcquireSRWLockExclusive(&g_jobs_lock);
+    Staged *p = f->staged;
+    bool ready = queued_piece(f, at, n) || (p && p->ready && p->at == at && p->n == n);
+    if (ready || (p && !p->ready)) {
+        ReleaseSRWLockExclusive(&g_jobs_lock);
+        return ready;
+    }
+    forget_staged(f);
+    p = malloc(sizeof *p + n);
+    if (p) {
+        p->file = f;
+        p->at = at;
+        p->n = n;
+        p->ready = false;
+        f->staged = p;
+        f->owners++;
+    }
+    ReleaseSRWLockExclusive(&g_jobs_lock);
+    if (!p) return 1;
+    if (TrySubmitThreadpoolCallback(stage_piece, p, NULL)) return 0;
+    AcquireSRWLockExclusive(&g_jobs_lock);
+    if (f->staged == p) f->staged = NULL;
+    ReleaseSRWLockExclusive(&g_jobs_lock);
+    free(p);
+    close_file(f);
+    return 1;
+}
+
+int32_t bm_disk_get(uint64_t h, uint64_t at, uint8_t *out, size_t n) {
+    File *f = file_of(h);
+    AcquireSRWLockExclusive(&g_jobs_lock);
+    // After a jump the decoder can use two adjacent pieces almost at once.
+    // Give the worker a short chance to finish instead of racing the same
+    // ReadFile. On a timeout or a changed slot, keep the direct read available.
+    Staged *pending = f->staged;
+    if (pending && !pending->ready && pending->at == at && pending->n == n)
+        SleepConditionVariableSRW(&f->staged_done, &g_jobs_lock, 4, 0);
+    Job *latest = queued_piece(f, at, n);
+    if (latest) {
+        memcpy(out, latest->data, n);
+        ReleaseSRWLockExclusive(&g_jobs_lock);
+        return 1;
+    }
+    Staged *p = f->staged;
+    bool use = p && p->ready && p->at == at && p->n == n;
+    if (use) f->staged = NULL;
+    ReleaseSRWLockExclusive(&g_jobs_lock);
+    if (use) {
+        bool ok = p->ok;
+        if (ok) memcpy(out, p->data, n);
+        free(p);
+        if (ok) return 1;
+    }
+    return get_all(f->h, at, out, n);
+}
 
 static void do_put(Job *j) {
     // Another program may fill the folder too, so it is counted anew every four megabytes.

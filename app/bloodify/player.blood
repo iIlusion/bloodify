@@ -47,22 +47,33 @@ pub struct Now {
 pub fn Now.since(n: Now, t: u64) -> u64 { if n.playing && t > n.at_ns { std.num.min(t - n.at_ns, 150_000_000) } else { 0 } }
 
 /// The last half second that was written to the speaker, a fifth of it not heard yet: the visuals take what is heard.
-pub struct Ring { priv data: Vec<f32>, pub end: u64 = 0, pub turn: u64 = 0 }
-pub fn Ring.new() -> Ring { Ring { data: Vec.filled(RING * 2, 0.0) } }
+pub struct Ring { priv data: Vec<f32>, priv since: u64 = 0, pub end: u64 = 0, pub turn: u64 = 0 }
+pub fn Ring.new(watching: bool = true) -> Ring { Ring { data: if watching { Vec.filled(RING * 2, 0.0) } else { [] } } }
 const RING: u64 = 22_050
+
+/// The clock keeps counting even when no visual is open. Never return frames from before it opened.
+fn Ring.watch(mut r: Ring, on: bool) {
+    if on == !r.data.is_empty() { return }
+    r.data = if on { Vec.filled(RING * 2, 0.0) } else { [] }
+    r.since = r.end
+}
 
 /// The speaker counts from 0 again, and so does this.
 fn Ring.anew(mut r: Ring, turn: u64) {
     r.end = 0
+    r.since = 0
     r.turn = turn
 }
 
 fn Ring.add(mut r: Ring, xs: [f32]) {
+    if r.data.is_empty() { r.end += xs.len() / 2; return }
     let at = r.end % RING * 2
-    for x in xs {
-        r.data[at] = x
-        at += 1
-        if at == RING * 2 { at = 0 }
+    let i: u64 = 0
+    while i < xs.len() {
+        let n = std.num.min(xs.len() - i, RING * 2 - at)
+        std.slice.copy_from(mut r.data.items.slice_mut(at, at + n), xs[i..i + n])
+        i += n
+        at = 0
     }
     r.end += xs.len() / 2
 }
@@ -71,13 +82,16 @@ fn Ring.add(mut r: Ring, xs: [f32]) {
 pub fn Ring.part(r: Ring, from: u64, to: u64, mut out: Vec<f32>) -> u64 {
     out.clear()
     let end = std.num.min(to, r.end)
-    let first = std.num.max(from, if r.end > RING { r.end - RING } else { 0 })
+    let oldest = if r.data.is_empty() { r.end } else if r.end > RING { std.num.max(r.since, r.end - RING) } else { r.since }
+    let first = std.num.max(from, oldest)
+    if first >= end { return first }
+    out.reserve((end - first) * 2)
     let i = first
     while i < end {
-        let k = i % RING * 2
-        out.push(r.data[k])
-        out.push(r.data[k + 1])
-        i += 1
+        let k = i % RING
+        let n = std.num.min(end - i, RING - k)
+        out.items.copy_from_slice(out.len(), r.data.items.view_of(), k * 2, n * 2)
+        i += n
     }
     first
 }
@@ -90,8 +104,8 @@ linear struct Reel {
     song: Vec<librespot.Song>
     file: Option<sound.File>
     decoder: vorbis.Decoder
-    /// The song's frame that its first sample here is.
-    base: u64
+    /// While seeking, redirect reads until the requested frame is reached.
+    jump: vorbis.Seek
     over: bool
 }
 
@@ -157,7 +171,7 @@ pub fn Deck.new(silent: bool) -> Deck {
     let eq = sound.Eq.new()
     eq.settle()
     Deck {
-        speaker: .None, silent, pulled: [], eq, volume: 0.35, gain: 1.0, reel: .None, want: .None, next: .None, primed: .None, parked: [], asked: [], chosen_at: 0, calm_at: 0, piece: Vec.filled(16_384, 0), block: [], sent: 0,
+        speaker: .None, silent, pulled: [], eq, volume: 0.35, gain: 1.0, reel: .None, want: .None, next: .None, primed: .None, parked: [], asked: [], chosen_at: 0, calm_at: 0, piece: [], block: [], sent: 0,
         written: 0, began: 0, base: 0, heard_ticket: 0, follows: .None, playing: false, started: false, since: 0, thin: false, turn: 1, nth: 0, done: false, tend_at: 0, tend_next_at: 0, took_ms: 0, opening: 0, speaker_ms: 0,
     }
 }
@@ -214,10 +228,14 @@ priv fn Deck.hush(mut d: Deck, ring: std.sync.Mutex<Ring>) needs { sound.Mac } {
     ring.with { mut r => r.anew(d.turn) }
 }
 
-priv fn Deck.ask(mut d: Deck, uri: str, errands: std.sync.Channel<ToLibrary>) {
-    if uri.starts_with("file:") || d.asked.contains(uri) || d.parked.any({ p => p.uri == uri }) { return }
-    d.asked.push(uri.clone())
-    let _ = errands.try_send(.Errand(.Open(uri.clone())))
+priv fn Deck.ask(mut d: Deck, uri: str, errands: std.sync.Channel<ToLibrary>, first: bool = false) {
+    if uri.starts_with("file:") || d.parked.any({ p => p.uri == uri }) { return }
+    if !d.asked.contains(uri) {
+        d.asked.push(uri.clone())
+        let _ = errands.try_send(.Errand(.Open(uri.clone())))
+    }
+    // A click can promote an earlier hover or a song prepared for the queue without opening it twice.
+    if first && d.asked.len() > 1 { let _ = errands.try_send(.First(uri.clone())) }
 }
 
 /// `ms` after `t`; 0 is never.
@@ -231,7 +249,7 @@ priv fn Deck.tend(mut d: Deck) needs { DeckWorld } {
         let taken = std.mem.replace(mut d.reel, .None)
         d.tend_at = std.u64.MAX
         if move taken is .Some(r) {
-            if r.song.len() > 0 { d.tend_at = moment(t, r.song[0].tend()) }
+            if r.song.len() > 0 { d.tend_at = moment(t, r.song[0].tend(r.ticket == 0)) }
             d.put_reel(move r)
         }
     }
@@ -277,6 +295,11 @@ pub fn Deck.take(mut d: Deck, move m: ToPlayer, ring: std.sync.Mutex<Ring>, erra
             let want = d.want.clone()
             if want is .Some(w) && w.uri == uri {
                 d.want = .None
+                if !d.started && d.reel is .None {
+                    d.playing = false
+                    let idle = std.mem.replace(mut d.speaker, .None)
+                    if move idle is .Some(s) { sound.Speaker.close(move s) }
+                }
                 let _ = told.try_send(.Failed { ticket: w.ticket, why, passing, refused })
             } else if d.next.clone() is .Some((t, u)) && u == uri {
                 d.next = .None
@@ -300,10 +323,14 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
                     d.heard_ticket = ticket
                     d.since = std.sys.Clock.now()
                     d.playing = !paused
+                    // The header can already be here but the requested page still in flight.
+                    if std.os.target() is .Windows && !paused && !d.silent && d.written <= 4_410 && d.speaker is .Some(s) { s.prepare() }
                     return
                 }
             }
             if ticket != 0 { d.primed = .None }
+            // A pending prime must not block a local or already parked song, or replace it on arrival.
+            d.want = .None
             d.hush(ring)
             d.next = .None
             d.playing = !paused
@@ -329,7 +356,11 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
             d.base = from_ms * 441 / 10
             if !song.is_empty() || uri.starts_with("file:") { d.begin(w, song, ring, told) } else {
                 d.want = .Some(w)
-                if d.calm_at == 0 { d.ask(uri, errands) }
+                if d.calm_at == 0 { d.ask(uri, errands, ticket != 0) }
+                if std.os.target() is .Windows && !paused && !d.silent {
+                    d.connect() ?? {}
+                    if d.speaker is .Some(s) { s.prepare() }
+                }
             }
         }
         .Ready { ticket, uri } => {
@@ -346,6 +377,7 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
             // A pause is no time in which the speaker could have begun.
             if d.opening > 0 { d.opening = std.sys.Clock.now() }
             if d.started && d.speaker is .Some(s) { s.resume() }
+            else if std.os.target() is .Windows && !d.silent && !d.started && d.written <= 4_410 && d.speaker is .Some(s) { s.prepare() }
         }
         .Seek(ms) => if d.follows.clone() is .Some((_, ticket, uri)) && d.want is .None {
             // The next song is written ahead already, but the one that is heard is meant: that is opened anew, and the next waits again.
@@ -399,29 +431,37 @@ priv fn Deck.unpark(mut d: Deck, uri: str) -> Vec<librespot.Song> {
     [p.song]
 }
 
+/// Prepare the output while an explicit play request is waiting for a stream. The device
+/// stays paused, and begin retries if it was temporarily unavailable.
+priv fn Deck.connect(mut d: Deck) needs { sound.Mac } fails { sound.Error } {
+    if d.speaker is .Some(_) { return }
+    let s = if d.silent { sound.Speaker.silent(sound.ROOM)? } else { sound.Speaker.open(sound.ROOM)? }
+    s.volume(d.volume)
+    let old = std.mem.replace(mut d.speaker, .Some(move s))
+    if move old is .Some(x) { sound.Speaker.close(move x) }
+}
+
 /// Threads a song: from now on `fill` finds its samples.
 priv fn Deck.begin(mut d: Deck, w: Wanted, move song: Vec<librespot.Song>, ring: std.sync.Mutex<Ring>, told: std.sync.Channel<Told>) needs { DeckWorld } {
     d.drop_reel()
-    if d.speaker is .None {
-        let got = try { Option.Some(if d.silent { sound.Speaker.silent(sound.ROOM)? } else { sound.Speaker.open(sound.ROOM)? }) } catch { e => {
-            let _ = told.try_send(.Failed { ticket: w.ticket, why: "$e", passing: true, refused: .No })
-            .None
-        } }
-        let old = std.mem.replace(mut d.speaker, move got)
-        if move old is .Some(x) { sound.Speaker.close(move x) }
-        if d.speaker is .Some(s) { s.volume(d.volume) }
-    }
-    if d.speaker is .None { return }
+    d.connect() catch { e => {
+        for g in mut song { g.close() }
+        d.playing = false
+        let _ = told.try_send(.Failed { ticket: w.ticket, why: "$e", passing: true, refused: .No })
+        return
+    } }
     let r = try { open_reel(w.ticket, w.uri, move song)? } catch { e => {
+        d.playing = false
         let _ = told.try_send(.Failed { ticket: w.ticket, why: "$e", passing: false, refused: .No })
         return
     } }
+    d.gain = r.gain()
     d.put_reel(move r)
     d.heard_ticket = w.ticket
     d.since = w.since
     d.base = 0
     d.done = false
-    if w.from_ms > 0 { d.seek(w.from_ms, ring) }
+    if w.from_ms > 0 { d.seek(w.from_ms, ring, true) }
     // Going to the place is a part of the way.
     d.since = w.since
     if w.ticket == 0 { let _ = told.try_send(.Primed) }
@@ -430,10 +470,10 @@ priv fn Deck.begin(mut d: Deck, w: Wanted, move song: Vec<librespot.Song>, ring:
 priv fn open_reel(ticket: u64, uri: str, move song: Vec<librespot.Song>) -> Reel needs { DeckWorld } fails { sound.Error } {
     let file: Option<sound.File> = if uri.starts_with("file:") { .Some(sound.File.open(uri.replace("file:", ""))?) } else { .None }
     for g in mut song { if g.position() != 0 { g.seek(0) } }
-    Reel { ticket, uri: uri.clone(), song, file: move file, decoder: vorbis.Decoder.new(), base: 0, over: false }
+    Reel { ticket, uri: uri.clone(), song, file: move file, decoder: vorbis.Decoder.new(), jump: vorbis.Seek.near(0, 0), over: false }
 }
 
-priv fn Deck.seek(mut d: Deck, ms: u64, ring: std.sync.Mutex<Ring>) needs { DeckWorld } {
+priv fn Deck.seek(mut d: Deck, ms: u64, ring: std.sync.Mutex<Ring>, opening: bool = false) needs { DeckWorld } {
     if d.want is .Some(w) {
         d.want = .Some(Wanted { from_ms: ms, ..w.clone() })
         d.base = ms * 441 / 10
@@ -441,19 +481,15 @@ priv fn Deck.seek(mut d: Deck, ms: u64, ring: std.sync.Mutex<Ring>) needs { Deck
     }
     let taken = std.mem.replace(mut d.reel, .None)
     if move taken is .Some(r) {
-        d.hush(ring)
+        // Play has already flushed an empty speaker. A renewal midway through
+        // a track still has to discard the samples queued on the old stream.
+        if !opening || d.started || d.written != 0 { d.hush(ring) }
         let frame = ms * 441 / 10
         if r.song.len() > 0 {
-            let at = r.song[0].byte_at(ms)
-            if ms >= 400 && at > 65_536 && r.decoder.info() is .Some(_) {
-                r.song[0].seek(at - 65_536)
-                r.decoder.resync()
-            } else {
-                // Near the start, or its headers have not been read yet: from the start, passing over what comes before.
-                r.song[0].seek(0)
-                r.decoder = vorbis.Decoder.new()
-            }
-            if frame > 0 { r.decoder.skip_to(frame) }
+            let estimate = if ms >= 400 { r.song[0].byte_at(ms) } else { 0 }
+            r.jump = vorbis.Seek.near(frame, estimate)
+            let at = r.jump.start(mut r.decoder)
+            r.song[0].seek(at, r.jump.offset)
         }
         let mended = std.mem.replace(mut r.file, .None)
         if move mended is .Some(f) {
@@ -473,12 +509,11 @@ priv struct Broken { why: str, passing: bool }
 
 /// Puts the reel's next samples into `block`.
 priv fn Reel.read(mut r: Reel, mut block: Vec<f32>, mut piece: Vec<u8>) -> Got needs { DeckWorld } fails { Broken } {
-    if r.over { return .Over }
+    if r.over { block.clear(); return .Over }
     let file = std.mem.replace(mut r.file, .None)
     if move file is .Some(f) {
-        // Its room is kept from one time to the next.
-        block.reserve(4096 - std.num.min(block.len(), 4096))
-        while block.len() < 4096 { block.push(0.0) }
+        // The file overwrites the whole block except on the last read.
+        if block.len() != 4096 { block = Vec.filled(4096, 0.0) }
         let got: Result<u64, sound.Error> = try f.read(mut block)
         r.put_file(move f)
         match got {
@@ -491,9 +526,14 @@ priv fn Reel.read(mut r: Reel, mut block: Vec<f32>, mut piece: Vec<u8>) -> Got n
                 block.truncate(n * 2)
                 return .Some
             }
-            .Err(e) => fail Broken { why: "$e", passing: false }
+            .Err(e) => {
+                block.clear()
+                fail Broken { why: "$e", passing: false }
+            }
         }
     }
+    // Vorbis appends its samples instead.
+    block.clear()
     if r.song.is_empty() { return .Over }
     let out: Got = .Waiting
     let bad: Option<Broken> = .None
@@ -502,17 +542,25 @@ priv fn Reel.read(mut r: Reel, mut block: Vec<f32>, mut piece: Vec<u8>) -> Got n
             bad = .Some(Broken { why: "This song is damaged ($e)", passing: false })
             break
         } }
+        if step is .Started && r.decoder.info() is .Some(i) && (i.rate != 44_100 || i.channels != 2) {
+            bad = .Some(Broken { why: "This song has a form that isn't played yet", passing: false })
+            break
+        }
+        if r.jump.offset != 0 && r.jump.redirect(mut r.decoder, step, r.song[0].len(), r.song[0].position()) is .Some(at) {
+            block.clear()
+            r.song[0].seek(at)
+            continue
+        }
         match step {
-            .Started => if r.decoder.info() is .Some(i) && (i.rate != 44_100 || i.channels != 2) {
-                bad = .Some(Broken { why: "This song has a form that isn't played yet", passing: false })
-                break
-            }
+            .Started => {}
             .Frames(_) => if !block.is_empty() {
                 out = .Some
                 break
             }
             .NeedMore => {
-                let read = try { r.song[0].read(mut piece)? } catch { e => {
+                // Local playback never needs the network reader's scratch space.
+                if piece.is_empty() { piece = Vec.filled(16_384, 0) }
+                let read = try { r.song[0].read(mut piece, r.ticket == 0)? } catch { e => {
                     bad = .Some(Broken { why: say_error(e), passing: e.is_passing() })
                     break
                 } }
@@ -552,11 +600,9 @@ pub fn Deck.fill(mut d: Deck, ring: std.sync.Mutex<Ring>, errands: std.sync.Chan
             d.written += took
             if d.sent < d.block.len() { return }
         }
-        d.block.clear()
         d.sent = 0
         let taken = std.mem.replace(mut d.reel, .None)
         if move taken is .Some(r) {
-            d.gain = r.gain()
             let got: Result<Got, Broken> = try r.read(mut d.block, mut d.piece)
             match got {
                 .Ok(.Some) => {
@@ -590,7 +636,7 @@ pub fn Deck.fill(mut d: Deck, ring: std.sync.Mutex<Ring>, errands: std.sync.Chan
                     return
                 }
             }
-        } else { return }
+        } else { d.block.clear(); return }
     }
 }
 
@@ -607,6 +653,7 @@ priv fn Deck.follow(mut d: Deck, move old: Reel, told: std.sync.Channel<Told>) -
             if move made is .Some(r) {
                 let heard = old.uri.clone()
                 Reel.close(move old)
+                d.gain = r.gain()
                 d.put_reel(move r)
                 d.tend_at = 0
                 d.follows = .Some((d.written, ticket, heard))
@@ -635,7 +682,7 @@ pub fn Deck.place(d: Deck) -> u64 needs { sound.Mac } {
 pub fn Deck.turn(mut d: Deck, ring: std.sync.Mutex<Ring>, errands: std.sync.Channel<ToLibrary>, told: std.sync.Channel<Told>) -> Now needs { DeckWorld } {
     if d.calm_at > 0 && std.sys.Clock.now() >= d.calm_at {
         d.calm_at = 0
-        if d.want.clone() is .Some(w) { d.ask(w.uri, errands) }
+        if d.want.clone() is .Some(w) { d.ask(w.uri, errands, w.ticket != 0) }
         if d.next.clone() is .Some((_, u)) { d.ask(u, errands) }
     }
     d.fill(ring, errands, told)
@@ -644,7 +691,19 @@ pub fn Deck.turn(mut d: Deck, ring: std.sync.Mutex<Ring>, errands: std.sync.Chan
     let gone = false
     let error: i32 = 0
     if d.speaker is .Some(s) {
-        if !d.started && d.playing && (d.written > 4_410 || d.done) && d.want is .None {
+        // A slow read just past the first frames is audible as a gap. Keep
+        // handling Pause and a new selection until the read finishes. Never
+        // extend the wait indefinitely, even after a disk error.
+        let start = !d.started && d.playing && (d.written > 4_410 || d.done) && d.want is .None
+        if start && std.os.target() is .Windows && !d.done && !d.silent && d.since != 0 &&
+            std.sys.Clock.now() - d.since < 1_900_000_000 {
+            let taken = std.mem.replace(mut d.reel, .None)
+            if move taken is .Some(r) {
+                if !r.song.is_empty() { start = !r.song[0].waiting_for_cache() }
+                d.put_reel(move r)
+            }
+        }
+        if start {
             s.resume()
             d.opening = std.sys.Clock.now()
             librespot.Journal.note("+ the speaker is told to start")
@@ -710,7 +769,9 @@ pub fn Deck.nap(d: Deck) -> u64 needs { std.sys.Clock } {
 priv fn Deck.rest(d: Deck) -> u64 {
     // A speaker that has all it can hold needs nothing until it plays.
     if !d.playing { return if d.reel is .Some(_) && !d.started && d.sent == d.block.len() && !d.done { 50_000_000 } else { 3_600_000_000_000 } }
-    if d.started { 60_000_000 } else if d.reel is .Some(_) { 3_000_000 } else { 200_000_000 }
+    // The speaker already has audio while the next local piece is pending.
+    if d.started { 60_000_000 } else if d.reel is .None { 200_000_000 }
+    else if d.written > 4_410 { 12_000_000 } else { 3_000_000 }
 }
 
 /// Without a device: takes the samples that would have sounded by now, and keeps the last of them.
@@ -725,11 +786,21 @@ pub fn Deck.pull(mut d: Deck, frames: u64) needs { sound.Mac } {
 /// The thread. It ends when it is told to.
 pub fn play_on(silent: bool, inbox: std.sync.Channel<ToPlayer>, errands: std.sync.Channel<ToLibrary>, told: std.sync.Channel<Told>, now: std.sync.Mutex<Now>, ring: std.sync.Mutex<Ring>, wake: () -> ()) needs { DeckWorld } {
     let d = Deck.new(silent)
+    let task: u64 = 0
+    let active = false
+    defer { if std.os.target() is .Windows && active { sound.Mac.feeder_end(task) } }
+    // Stop output before the final scheduling call can block the feeder.
     defer Deck.close(move d)
     let clock = std.sys.Clock.now()
     loop {
-        let m = inbox.recv_timeout(d.nap())
+        // Before the first sound, the next bytes can wake us directly. Keep the wait short
+        // so that a new selection or pause isn't held up by a slow connection.
+        let waited = !d.started && !d.done && d.block.is_empty() && d.reel is .Some(r) &&
+            (d.playing || r.ticket == 0) && !r.song.is_empty() && inbox.len() == 0 &&
+            r.song[0].wait_for_bytes(if d.playing { 8 } else { 16 })
+        let m = inbox.recv_timeout(if waited { 0 } else { d.nap() })
         if m is .Err(.Closed) { return }
+        let had = told.len()
         let got = std.Result.ok(move m)
         while move got is .Some(x) {
             if !d.take(move x, ring, errands, told) { return }
@@ -743,8 +814,12 @@ pub fn play_on(silent: bool, inbox: std.sync.Channel<ToPlayer>, errands: std.syn
                 d.pull(std.num.min(n, 8820))
             }
         }
-        let had = told.len()
         let n = d.turn(ring, errands, told)
+        // A failed registration is harmless. Try only once per start, even then.
+        if std.os.target() is .Windows && !silent && n.playing != active {
+            active = n.playing
+            if active { task = sound.Mac.feeder_begin() } else { sound.Mac.feeder_end(task) }
+        }
         now.with { mut x => if !x.solo { x = n } }
         if told.len() > had { wake() }
     }

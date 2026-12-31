@@ -2,7 +2,9 @@
 
 [English](README.md) · **Português**
 
-Um player de Spotify com **foco no Windows**, que também roda no Mac e no Linux. Ele toca a sua biblioteca do Spotify e as músicas do seu computador, e vira um visualizer em tela cheia. O app inteiro tem de 6 a 7 MB.
+Um player de Spotify com **foco no Windows**, que também roda no Mac e no Linux. Ele toca a sua biblioteca do Spotify e as músicas do seu computador, e vira um visualizer em tela cheia. A compilação local para Windows ocupa cerca de 5,1 MiB com as fontes e licenças.
+
+[O que ainda falta em relação ao Spotify](docs/spotify-vs-bloodify.pt-BR.md) · [Desempenho no Windows e como medir](docs/desempenho-windows.pt-BR.md)
 
 ## Por que este fork
 
@@ -21,7 +23,7 @@ Correções que também servem para o original são oferecidas a ele.
 
 ## Baixar
 
-Está tudo na página da [última versão](https://github.com/iIlusion/bloodify/releases/latest), compilado pelo GitHub a partir deste código. Para as músicas do Spotify você precisa do Spotify Premium; as músicas do seu computador tocam sem conta.
+A página da [última versão](https://github.com/iIlusion/bloodify/releases/latest) reúne os pacotes disponíveis e seus checksums. Para tocar músicas do Spotify, você precisa do Spotify Premium. Os arquivos do computador tocam sem conta.
 
 | | Arquivo | Precisa de |
 | --- | --- | --- |

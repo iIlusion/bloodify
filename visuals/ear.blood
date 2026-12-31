@@ -110,6 +110,8 @@ pub struct Ear {
     priv power: Vec<f32>
     priv bands: Vec<Band>
     priv spectrum: Vec<f32>
+    priv edges: Vec<f32>
+    priv news_edges: Vec<u64>
     priv spectrum_top: f32
     priv wave: Vec<f32>
     priv wave_top: f32
@@ -139,13 +141,19 @@ priv const NEWS: u64 = 36
 
 pub fn Ear.new() -> Ear {
     // It leans to the newest samples, so what is seen is what was just heard.
-    let shape: Vec<f32> = []
+    let shape: Vec<f32> = Vec.with_capacity(WINDOW)
     let up = WINDOW * 3 / 4
     for i in 0..WINDOW {
         let x: f64 = if i < up { i.to_f64() / up.to_f64() * 0.5 } else { 0.5 + (i - up).to_f64() / (WINDOW - up).to_f64() * 0.5 }
         shape.push((0.5 - 0.5 * std.f64.cos(6.283185307179586 * x)).to_f32())
     }
+    // The band boundaries depend only on the sample rate and window size.
+    let edges: Vec<f32> = Vec.with_capacity(BANDS + 1)
+    let news_edges: Vec<u64> = Vec.with_capacity(NEWS + 1)
+    for i in 0..BANDS + 1 { edges.push(edge(i.to_f32(), BANDS)) }
+    for i in 0..NEWS + 1 { news_edges.push(edge(i.to_f32(), NEWS).to_u64()) }
     Ear {
+        edges, news_edges,
         fft: Fft.new(WINDOW), shape, left: Vec.filled(WINDOW, 0.0), right: Vec.filled(WINDOW, 0.0), heard: 0, waiting: 0,
         re: Vec.filled(WINDOW, 0.0), im: Vec.filled(WINDOW, 0.0), power: Vec.filled(WINDOW / 2, 0.0),
         bands: [Band { from: bin(30.0), to: bin(150.0) }, Band { from: bin(250.0), to: bin(2400.0) }, Band { from: bin(2800.0), to: bin(14000.0) }],
@@ -160,7 +168,8 @@ priv fn bin(hz: f32) -> u64 { std.f32.round(hz * WINDOW.to_f32() / RATE).to_u64(
 
 /// Takes interleaved stereo samples, any number of them; an odd last one is left out.
 pub fn Ear.hear(mut ear: Ear, samples: [f32]) {
-    for i in 0..samples.len() / 2 {
+    let frames = samples.len() / 2
+    for i in 0..frames {
         let at = ear.heard % WINDOW
         let l = samples[i * 2]
         let r = samples[i * 2 + 1]
@@ -171,7 +180,9 @@ pub fn Ear.hear(mut ear: Ear, samples: [f32]) {
         ear.drums.hear((ear.left[at] + ear.right[at]) * 0.5, ear.loud_top, ear.heard)
         if ear.waiting == HOP {
             ear.waiting = 0
-            ear.look()
+            // A batch can span more than one analysis window. Keep its
+            // envelopes and history, but only the final waveform will be read.
+            ear.look(i + HOP >= frames)
         }
     }
 }
@@ -187,38 +198,46 @@ pub fn Ear.forget(mut ear: Ear) {
 /// How far a follower goes in one look to get there in about `seconds`.
 priv fn pace(seconds: f32) -> f32 { 1.0 - std.f32.exp(-1.0 / (seconds * LOOKS)) }
 
-priv fn Ear.look(mut ear: Ear) {
+priv fn Ear.look(mut ear: Ear, waveform: bool) {
     // Left and right share one transform.
     let side: f32 = 0.0
     let middle: f32 = 0.0
     let peak: f32 = 0.0
-    for i in 0..WINDOW {
-        let at = (ear.heard + i) % WINDOW
-        let l = ear.left[at]
-        let r = ear.right[at]
-        ear.re[i] = l * ear.shape[i]
-        ear.im[i] = r * ear.shape[i]
-        if i >= WINDOW / 2 {
-            side += (l - r) * (l - r)
-            middle += (l + r) * (l + r)
-            peak = std.f32.max(peak, std.f32.max(l.abs(), r.abs()))
-        }
+    // Opposite halves of the window go to adjacent slots after bit reversal.
+    // Only the more recent half contributes to width and peak.
+    for i in 0..WINDOW / 2 {
+        let a = (ear.heard + i) % WINDOW
+        let b = (a + WINDOW / 2) % WINDOW
+        let j = std.u64.reverse_bits(i) >> std.u64.leading_zeros(WINDOW - 1)
+        let l = ear.left[b]
+        let r = ear.right[b]
+        let x = ear.left[a] * ear.shape[i]
+        let y = ear.right[a] * ear.shape[i]
+        let u = l * ear.shape[i + WINDOW / 2]
+        let v = r * ear.shape[i + WINDOW / 2]
+        ear.re[j] = x + u
+        ear.im[j] = y + v
+        ear.re[j + 1] = x - u
+        ear.im[j + 1] = y - v
+        side += (l - r) * (l - r)
+        middle += (l + r) * (l + r)
+        peak = std.f32.max(peak, std.f32.max(l.abs(), r.abs()))
     }
-    ear.fft.run(mut ear.re, mut ear.im)
+    ear.fft.paired(mut ear.re.items.slice_mut(0, WINDOW), mut ear.im.items.slice_mut(0, WINDOW))
     let scale: f32 = 1.0 / (WINDOW.to_f32() * WINDOW.to_f32() * 0.0625 * 2.0)
+    let all: f32 = 0.0
     for k in 1..WINDOW / 2 {
         let a = ear.re[k]
         let b = ear.im[k]
         let c = ear.re[WINDOW - k]
         let d = ear.im[WINDOW - k]
         ear.power[k] = (a * a + b * b + c * c + d * d) * 0.5 * scale
+        all += ear.power[k]
     }
     ear.before = ear.now.clone()
     let s = ear.now.clone()
 
     // Loudness, against the loudest lately. Under -66 dB is silence.
-    let all: f32 = 0.0
-    for k in 1..WINDOW / 2 { all += ear.power[k] }
     let amp = all.sqrt()
     let faint: f32 = 0.0005
     ear.loud_top = std.f32.max(std.f32.max(amp, ear.loud_top * (1.0 - pace(25.0))), 0.002)
@@ -255,9 +274,11 @@ priv fn Ear.look(mut ear: Ear) {
     s.width += (wide - s.width) * pace(0.25)
 
     ear.draw_spectrum(sounding)
-    ear.draw_wave(peak, sounding)
+    ear.wave_top = std.f32.max(std.f32.max(peak, ear.wave_top * (1.0 - pace(6.0))), 0.004)
+    if waveform { ear.draw_wave(sounding) }
     if ear.looks % PAST_LOOKS == 0 {
-        let row = (ear.looks / PAST_LOOKS) % PAST_ROWS
+        // Write backwards, so newest-to-oldest is two contiguous slices at most.
+        let row = PAST_ROWS - 1 - (ear.looks / PAST_LOOKS) % PAST_ROWS
         for i in 0..PAST_BANDS {
             ear.past[row * PAST_BANDS + i] = (ear.spectrum[i * 2] + ear.spectrum[i * 2 + 1]) * 0.5
         }
@@ -278,12 +299,13 @@ priv fn Ear.look(mut ear: Ear) {
     for k in 1..=bin(95.0) { deep += ear.power[k] }
     ear.amp = amp
     ear.deep = deep.sqrt()
-    ear.drop.step(deep.sqrt(), ear.bands[1].now + ear.bands[2].now * 2.5, amp, ear.news_mean, sounding, ear.beat.clear())
+    ear.drop.step(ear.deep, ear.bands[1].now + ear.bands[2].now * 2.5, amp, ear.news_mean, sounding, ear.beat.clear())
     s.build = ear.drop.build
     s.drop = ear.drop.shown
 
     let shape: [f32; 16] = [0.0; 16]
-    for i in 0u64..16 { shape[i] = 10.0 * std.f32.log10(ear.sum_between(edge(i.to_f32(), 16), edge(i.to_f32() + 1.0, 16)) + 1.0e-9) }
+    let span = BANDS / 16
+    for i in 0u64..16 { shape[i] = 10.0 * std.f32.log10(ear.sum_between(ear.edges[i * span], ear.edges[(i + 1) * span]) + 1.0e-9) }
     ear.parts.step(shape, 20.0 * std.f32.log10(std.f32.max(amp, 0.0003)), ear.drop.landed, sounding)
     s.part = ear.parts.part
     s.turn = ear.parts.turn
@@ -331,7 +353,7 @@ priv fn Ear.draw_spectrum(mut ear: Ear, sounding: f32) {
     let down = pace(0.14)
     let top: f32 = -200.0
     for i in 0..BANDS {
-        let p = ear.between(edge(i.to_f32(), BANDS), edge(i.to_f32() + 1.0, BANDS))
+        let p = ear.between(ear.edges[i], ear.edges[i + 1])
         // Music falls towards the highs; the tilt makes them as lively as the lows.
         let db = 10.0 * std.f32.log10(p + 1.0e-12) + i.to_f32() / BANDS.to_f32() * 30.0
         top = std.f32.max(top, db)
@@ -342,8 +364,7 @@ priv fn Ear.draw_spectrum(mut ear: Ear, sounding: f32) {
     ear.spectrum_top = std.f32.max(std.f32.max(top, ear.spectrum_top - 2.0 / LOOKS), -66.0)
 }
 
-priv fn Ear.draw_wave(mut ear: Ear, peak: f32, sounding: f32) {
-    ear.wave_top = std.f32.max(std.f32.max(peak, ear.wave_top * (1.0 - pace(6.0))), 0.004)
+priv fn Ear.draw_wave(mut ear: Ear, sounding: f32) {
     // Start where a slow version of it crosses zero upwards, so that a steady tone stands still.
     let span = POINTS * 4
     let start: u64 = WINDOW - span
@@ -360,6 +381,7 @@ priv fn Ear.draw_wave(mut ear: Ear, peak: f32, sounding: f32) {
             start = i
         }
     }
+    let k = 0.25 / ear.wave_top * sounding
     for i in 0..POINTS {
         let l: f32 = 0.0
         let r: f32 = 0.0
@@ -368,7 +390,6 @@ priv fn Ear.draw_wave(mut ear: Ear, peak: f32, sounding: f32) {
             l += ear.left[at]
             r += ear.right[at]
         }
-        let k = 0.25 / ear.wave_top * sounding
         ear.wave[i * 2] = l * k
         ear.wave[i * 2 + 1] = r * k
     }
@@ -380,11 +401,9 @@ priv fn Ear.newness(mut ear: Ear) -> f32 {
     // Compressed against how loud the song is: a quiet hat counts beside a kick.
     let k = 3000.0 / (ear.loud_top * ear.loud_top)
     for i in 0..NEWS {
-        let a = edge(i.to_f32(), NEWS)
-        let b = edge(i.to_f32() + 1.0, NEWS)
         let p: f32 = 0.0
-        let from = a.to_u64()
-        let to = std.num.max(b.to_u64(), from + 1)
+        let from = ear.news_edges[i]
+        let to = std.num.max(ear.news_edges[i + 1], from + 1)
         for j in from..std.num.min(to, WINDOW / 2 - 1) { p += ear.power[j] }
         let v = std.f32.ln(1.0 + p * k)
         let more = v - ear.news[i]
@@ -449,15 +468,19 @@ pub fn Ear.heard(ear: Ear) -> u64 { ear.heard }
 
 /// The floats a visual reads beside its uniforms, in the order the shaders expect: the spectrum, the waveform, then
 /// the spectrum of the last three seconds, newest row first.
-pub fn Ear.pack(ear: Ear, mut out: Vec<f32>) {
+/// For a shader with a shorter input buffer, pass Visual.audio_floats().
+pub fn Ear.pack(ear: Ear, mut out: Vec<f32>, count: u64 = PACKED) {
     out.clear()
-    for v in ear.spectrum { out.push(v) }
-    for v in ear.wave { out.push(v) }
+    if count == 0 { return }
+    out.reserve(count)
+    out.items.copy_from_slice(out.len(), ear.spectrum.items.view_of(), 0, BANDS)
+    if count == BANDS { return }
+    out.items.copy_from_slice(out.len(), ear.wave.items.view_of(), 0, POINTS * 2)
+    if count == BANDS + POINTS * 2 { return }
     let newest = if ear.looks == 0 { 0u64 } else { (ear.looks - 1) / PAST_LOOKS }
-    for r in 0..PAST_ROWS {
-        let row = (newest + PAST_ROWS - r) % PAST_ROWS
-        for i in 0..PAST_BANDS { out.push(ear.past[row * PAST_BANDS + i]) }
-    }
+    let first = (PAST_ROWS - 1 - newest % PAST_ROWS) * PAST_BANDS
+    out.items.copy_from_slice(out.len(), ear.past.items.view_of(), first, ear.past.len() - first)
+    if first > 0 { out.items.copy_from_slice(out.len(), ear.past.items.view_of(), 0, first) }
 }
 
 /// How far the newest row of the past is on its way to the second, 0 to 1.

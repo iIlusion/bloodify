@@ -37,23 +37,44 @@ priv fn graph_start(mut s: Session, name: str, variables: str) -> u64 needs { Wo
     0
 }
 
+/// A short Retry-After delays the page, not Play or Quit. Keep the deadline
+/// from the response so finishing this same request cannot add a second wait.
+pub fn Session.page_retry(mut s: Session, mut r: Reading) -> u64 needs { Web, std.sys.Clock } {
+    if r.h == 0 || !(Web.going(r.h) is .Done) || Web.status(r.h) != 429 { return 0 }
+    let seconds = std.num.max(std.num.parse_u64(Web.header(r.h, "Retry-After")) ?? 0, 1)
+    if seconds > 5 { return 0 }
+    if r.retry_at == 0 { r.retry_at = std.sys.Clock.now() + seconds * SECOND }
+    s.graph_calm = std.num.max(s.graph_calm, r.retry_at)
+    s.graph_calm
+}
+
 /// Asks the query `name`; `variables` is JSON.
-priv fn graph(mut s: Session, name: str, variables: str, doing: str) -> std.json.Value needs { World } fails { Error } {
+priv fn graph(mut s: Session, name: str, variables: str, doing: str, started: u64 = 0, retry_at: u64 = 0) -> std.json.Value needs { World } fails { Error } {
+    let early = started
+    defer { if early != 0 { Web.drop(early) } }
     let last: Error = .Garbled { doing: doing.clone(), why: "Spotify does not know our question any more" }
     for q in QUERIES {
         let (its, hash) = q
         if its != name || s.lost_queries.contains(hash) { continue }
         let renewed = false
         for _ in 0u64..3 {
-            rest_or_fail(s.graph_calm)?
-            let r = fetch(graph_request(mut s, name, hash, variables)?, doing)?
+            // Reuse an outstanding request and keep the usual status and retry handling.
+            let pending = early != 0
+            let r = if pending {
+                fetch_end(std.mem.replace(mut early, 0), name, doing)?
+            } else {
+                rest_or_fail(s.graph_calm)?
+                fetch(graph_request(mut s, name, hash, variables)?, doing)?
+            }
             if r.status == 401 && !renewed {
                 renewed = true
                 forget_tokens(mut s)
                 continue
             }
             if r.status == 429 {
-                s.graph_calm = std.sys.Clock.now() + std.num.max(r.retry_after, 1) * SECOND
+                if !pending || retry_at == 0 {
+                    s.graph_calm = std.sys.Clock.now() + std.num.max(r.retry_after, 1) * SECOND
+                } else { s.graph_calm = std.num.max(s.graph_calm, retry_at) }
                 continue
             }
             let v = std.json.Value.parse_bytes(r.body) ?? .Null

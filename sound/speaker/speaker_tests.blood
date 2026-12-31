@@ -29,7 +29,8 @@ test "samples come out untouched and in order, however they are cut" {
         let s = Speaker.silent(3000)?
         defer s.close()
         s.resume()
-        let v = noise(60_000, 0.9)
+        // Past the end of the device history too: writes and reads wrap at different places.
+        let v = noise(300_000, 0.9)
         let out: Vec<f32> = []
         let dice = Noise { s: 5 }
         let at: u64 = 0

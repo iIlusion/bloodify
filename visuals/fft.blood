@@ -4,32 +4,40 @@ namespace visuals
 
 pub struct Fft {
     priv n: u64
-    priv cos: Vec<f32>
-    priv sin: Vec<f32>
-    priv rev: Vec<u64>
+    priv factors: Vec<f32>
+    priv shift: u64
 }
 
 /// `n` is a power of two.
 pub fn Fft.new(n: u64) -> Fft requires n >= 4 && (n & (n - 1)) == 0 {
-    let cos: Vec<f32> = []
-    let sin: Vec<f32> = []
-    for i in 0..n / 2 {
-        let a: f64 = 6.283185307179586 * i.to_f64() / n.to_f64()
-        cos.push(std.f64.cos(a).to_f32())
-        sin.push(-std.f64.sin(a).to_f32())
+    // The first three rounds have no table entries.
+    let count = n - std.num.min(n, 8u64)
+    // Keep the real and imaginary factors of each vector together.
+    let factors: Vec<f32> = Vec.filled(count * 2, 0.0)
+    let half: u64 = 8
+    while half < n {
+        for k in 0..half {
+            let angle = 3.141592653589793 * k.to_f64() / half.to_f64()
+            let (s, c) = std.f64.sin_cos(angle)
+            let i = (half - 8 + k / 8 * 8) * 2 + k % 8
+            factors[i] = c.to_f32()
+            factors[i + 8] = -s.to_f32()
+        }
+        half *= 2
     }
-    let rev: Vec<u64> = Vec.filled(n, 0u64)
-    for i in 1..n {
-        rev[i] = (rev[i / 2] / 2) + if i % 2 == 1 { n / 2 } else { 0 }
-    }
-    Fft { n, cos, sin, rev }
+    Fft { n, factors, shift: std.u64.leading_zeros(n - 1) }
+}
+
+@inline(always)
+fn Fft.reversed(f: Fft, i: u64) -> u64 {
+    std.u64.reverse_bits(i) >> f.shift
 }
 
 /// Forward transform in place.
 pub fn Fft.run(f: Fft, mut re: Vec<f32>, mut im: Vec<f32>) {
     let n = f.n
     for i in 0..n {
-        let j = f.rev[i]
+        let j = f.reversed(i)
         if j > i {
             let r = re[i]
             re[i] = re[j]
@@ -39,39 +47,78 @@ pub fn Fft.run(f: Fft, mut re: Vec<f32>, mut im: Vec<f32>) {
             im[j] = m
         }
     }
-    // The first two rounds turn by nothing or a quarter: no multiplying.
-    let i: u64 = 0
-    while i + 3 < n {
-        let (ar, ai) = (re[i] + re[i + 1], im[i] + im[i + 1])
-        let (br, bi) = (re[i] - re[i + 1], im[i] - im[i + 1])
-        let (cr, ci) = (re[i + 2] + re[i + 3], im[i + 2] + im[i + 3])
-        let (dr, di) = (re[i + 2] - re[i + 3], im[i + 2] - im[i + 3])
-        re[i] = ar + cr
-        im[i] = ai + ci
-        re[i + 2] = ar - cr
-        im[i + 2] = ai - ci
-        re[i + 1] = br + di
-        im[i + 1] = bi - dr
-        re[i + 3] = br - di
-        im[i + 3] = bi + dr
-        i += 4
+    let k: u64 = 0
+    while k < n {
+        let (a, b) = (re[k], im[k])
+        re[k] = a + re[k + 1]
+        im[k] = b + im[k + 1]
+        re[k + 1] = a - re[k + 1]
+        im[k + 1] = b - im[k + 1]
+        k += 2
     }
-    let half: u64 = 4
+    f.paired(mut re.items.slice_mut(0, n), mut im.items.slice_mut(0, n))
+}
+
+// Two pairs from the window give four outputs. The next round can
+// use those vectors directly without writing this stage back first.
+@inline(always)
+priv fn four(re: [f32], im: [f32], i: u64) -> (simd<f32, 4>, simd<f32, 4>) {
+    let r = std.simd.f32x4.to_array(std.simd.f32x4.load_slice(re, i))
+    let m = std.simd.f32x4.to_array(std.simd.f32x4.load_slice(im, i))
+    let a = std.simd.f32x4.from_array([r[0] + r[2], r[1] + m[3], r[0] - r[2], r[1] - m[3]])
+    let b = std.simd.f32x4.from_array([m[0] + m[2], m[1] - r[3], m[0] - m[2], m[1] + r[3]])
+    (a, b)
+}
+
+// Bit reversal and the first round are complete. Ear.look folds
+// both into its window, keeping each pair together in memory.
+fn Fft.paired(f: Fft, mut re: [f32], mut im: [f32]) {
+    let n = f.n
+    if n == 4 {
+        let (x, y) = four(re, im, 0)
+        std.simd.f32x4.store_slice(x, mut re, 0)
+        std.simd.f32x4.store_slice(y, mut im, 0)
+        return
+    }
+    // The 8-point round uses the same four twiddle factors in every block.
+    let c4 = std.simd.f32x4.from_array([1.0, 0.7071067811865476, 6.123233995736766e-17, -0.7071067811865476])
+    let s4 = std.simd.f32x4.from_array([-0.0, -0.7071067811865476, -1.0, -0.7071067811865476])
+    let block: u64 = 0
+    while block + 7 < n {
+        let a = block
+        let b = a + 4
+        let (ar, ai) = four(re, im, a)
+        let (br, bi) = four(re, im, b)
+        let r = br * c4 - bi * s4
+        let m = br * s4 + bi * c4
+        std.simd.f32x4.store_slice(ar - r, mut re, b)
+        std.simd.f32x4.store_slice(ai - m, mut im, b)
+        std.simd.f32x4.store_slice(ar + r, mut re, a)
+        std.simd.f32x4.store_slice(ai + m, mut im, a)
+        block += 8
+    }
+    let half: u64 = 8
     while half < n {
-        let step = n / (half * 2)
         let at: u64 = 0
         while at < n {
-            for k in 0..half {
-                let c = f.cos[k * step]
-                let s = f.sin[k * step]
+            let k: u64 = 0
+            while k < half {
+                let j = (half - 8 + k) * 2
+                let c = std.simd.f32x8.load_slice(f.factors.items.view_of(), j)
+                let s = std.simd.f32x8.load_slice(f.factors.items.view_of(), j + 8)
                 let a = at + k
                 let b = a + half
-                let r = re[b] * c - im[b] * s
-                let m = re[b] * s + im[b] * c
-                re[b] = re[a] - r
-                im[b] = im[a] - m
-                re[a] += r
-                im[a] += m
+                let ar = std.simd.f32x8.load_slice(re, a)
+                let ai = std.simd.f32x8.load_slice(im, a)
+                let br = std.simd.f32x8.load_slice(re, b)
+                let bi = std.simd.f32x8.load_slice(im, b)
+                let r = br * c - bi * s
+                let m = br * s + bi * c
+                std.simd.f32x8.store_slice(ar - r, mut re, b)
+                std.simd.f32x8.store_slice(ai - m, mut im, b)
+                std.simd.f32x8.store_slice(ar + r, mut re, a)
+                std.simd.f32x8.store_slice(ai + m, mut im, a)
+                k += 8
             }
             at += half * 2
         }

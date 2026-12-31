@@ -393,7 +393,7 @@ fn Panel.paint(mut p: Panel) needs { ui.WindowHost } {
     for x in p.look.covers.take_wanted() {
         if x.url.starts_with("sign:") {
             let id = p.sh.upload_image(bloodify.draw_sign(x.url, x.side), x.side.to_u64(), x.side.to_u64())
-            p.look.covers.put(x.clone(), id, 0, [])
+            p.look.covers.put(x.clone(), id, 0)
             p.scene.invalidate()
         } else {
             if p.linked && !p.waits.any({ y => y.url == x.url }) { say(mut p.out, .Picture(x.url.clone())) }
@@ -462,9 +462,9 @@ pub fn picture(raw: u64, url: [u8], w: u32, h: u32, rgba: [u8]) {
             if w > 0 && h > 0 { made = (try square(rgba, w, h, x.side)).ok() }
             if made is .Some(i) {
                 let id = p.sh.upload_image(i.pixels, x.side.to_u64(), x.side.to_u64())
-                let tokens = visuals.cover_tokens(i.pixels)
-                let tint = bloodify.tint_of(tokens)
-                p.look.covers.put(x.clone(), id, tint, tokens)
+                let colors = visuals.cover_colors(i.pixels)
+                let tint = bloodify.tint_of(colors)
+                p.look.covers.put(x.clone(), id, tint, colors)
             } else { p.look.covers.missing(x.clone()) }
         }
         p.waits = left

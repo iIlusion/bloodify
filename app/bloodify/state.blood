@@ -175,6 +175,7 @@ pub enum Msg {
     Adder { songs: Vec<u32>, x: f32, y: f32 }
     AdderNow
     AdderText(str)
+    AdderRoll { dy: f32, most: f32 }
     AdderTick(str)
     DialogText(str)
     DialogAbout(str)
@@ -247,6 +248,7 @@ pub struct Adder {
     pub x: f32
     pub y: f32
     pub text: str = ""
+    pub off: f32 = 0.0
     pub ticket: u64 = 0
     /// Which of the songs a playlist has, by their places in `songs`; none for one that wasn't looked at yet.
     pub has: Map<str, Vec<u64>> = Map.new()
@@ -539,6 +541,8 @@ pub struct State {
     pub preset: u64 = 0
     pub eq_open: bool = false
     pub words: Words = .None
+    /// A new lyrics response invalidates line breaks even on the same track.
+    pub words_rev: u64 = 0
     pub words_of: Option<u32> = .None
     pub stage: bool = false
     pub stage_words: bool = false
@@ -582,6 +586,7 @@ pub struct State {
     pub w: f32 = 1280.0
     pub h: f32 = 820.0
     pub focused: bool = true
+    pub minimized: bool = false
     /// The moment, for "3 days ago" and the greeting.
     pub today_ms: i64 = 0
     pub hour: u64 = 20

@@ -15,6 +15,20 @@ fn shade(uv: vec2f, px: vec2f) -> vec4f {
 }
 "
 
+test "only calls request picture history and sound buffers" {
+    let none = Visual.read("// @shader name(\"Bass\")
+// past(x,1.0), glow(uv,1.0), last(uv)
+fn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f(sound.bass); }")?
+    assert none.name() == "Bass"
+    assert none.audio_floats() == 0 && !none.keeps() && !none.blurs()
+    let spec = Visual.read("fn shade(uv: vec2f, px: vec2f) -> vec4f { return last (uv) * spectrum (uv.x); }")?
+    assert spec.audio_floats() == BANDS && spec.keeps() && !spec.blurs()
+    let line = Visual.read("fn shade(uv: vec2f, px: vec2f) -> vec4f { return glow (uv, 0.1) * waves (uv.x).x * spectrum(uv.x); }")?
+    assert line.audio_floats() == BANDS + POINTS * 2 && line.keeps() && line.blurs()
+    let full = Visual.read(SMALL)?
+    assert full.audio_floats() == PACKED && full.keeps() && full.blurs()
+}
+
 test "a small visual is read" {
     let v = Visual.read(SMALL)?
     assert v.name() == "Small"
@@ -27,15 +41,61 @@ test "a small visual is read" {
     }
 }
 
+test "a numeric literal in a visual is not a stub" {
+    let v = Visual.read("fn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f(70001.0 * uv.x); }")?
+    assert v.wgsl().contains("70001.0") && v.msl().contains("70001.0")
+    assert !v.wgsl().contains("return vec4f(uv * frame.pad0, 70001.")
+}
+
 test "the visuals that come with it are read" {
-    assert looks().len() == 5
+    assert looks().len() == 5 && built_in("other") is .None
     for l in looks() {
+        assert (built_in(l.id) ?? "") == l.source
         let v = Visual.read(l.source)?
         assert v.name() != "" && v.about() != "" && v.sliders().len() > 3
-        let packed = v.pack([], [], Signals {})?
+        let header = built_controls(l.source)?
+        let controls = v.sliders()
+        assert header.meta.name == v.name() && header.meta.about == v.about()
+        assert header.params().len() == controls.len()
+        for i in 0..controls.len() {
+            let a = header.params()[i]
+            let b = controls[i]
+            assert a.name == b.name && a.label == b.label && a.control == b.control
+            assert a.min == b.min && a.max == b.max && a.step == b.step && a.options == b.options && a.default == b.default
+        }
+        let s = Signals { bass: 0.15, mid: 0.23, tempo: 122.0, alive: 0.6, pace: 3.0 }
+        let packed = v.pack([], [], s)?
         assert packed.len() % 16 == 0 && packed.len() <= 4096
+        let live = v.current(s)?
+        assert live.len() == packed.len()
+        for i in 0..live.len() { assert live[i] == packed[i] }
     }
     assert Visual.read(STARTER)?.sliders().len() == 2
+}
+
+test "live controls reuse the setting and update the same sound slots as a fresh pack" {
+    let v = Visual.read(SMALL, false)?
+    let reference = Visual.read(SMALL)?
+    assert v.wgsl().is_empty() && v.msl() == reference.msl()
+    for speed in ["1.5", "0.5"] {
+        let given: Vec<shader.Setting> = [shader.Setting { name: "speed", value: speed.clone() }]
+        v.configure(given, [])?
+        for signal in [0.0f32, 0.8, 0.25] {
+            let s = Signals { bass: signal, pace: 2.0 }
+            let bytes = v.current(s)?
+            let other = reference.pack(given, [], s)?
+            assert bytes.len() == other.len()
+            for i in 0..bytes.len() { assert bytes[i] == other[i] }
+        }
+    }
+}
+
+test "the native frame matches the shader layout including a wrapped counter" {
+    let expected = shader.pack_frame(shader.frame_values(1279, 820, 12.5, 1.0, 0.5, 0.5, 7.0))
+    expected.put_u32_le(28, std.f32.to_bits(0.375))
+    let bytes = pack_frame(1279, 820, 12.5, 4103, 0.375)
+    assert bytes.len() == 32
+    for i in 0..32u64 { assert bytes[i] == expected[i] }
 }
 
 priv fn refused(source: str) -> Problem {
@@ -81,6 +141,46 @@ test "sliders and colours reach the shader, and wrong ones are refused" {
     assert (try v.pack([shader.Setting { name: "ink", value: "yellowish" }], [], Signals {})).is_err()
 }
 
+test "cover colours keep the order and shade across the sampling boundary" {
+    let p: Vec<u8> = Vec.with_capacity(4 * 40001)
+    for i in 0u64..40001 {
+        let c: [u8; 4] = if i % 20 < 10 { [255, 0, 0, 255] } else if i % 20 < 16 { [0, 255, 0, 255] } else { [0, 0, 255, 255] }
+        for x in c { p.push(x) }
+    }
+    for n in [9999u64, 39999, 40000, 40001] {
+        let colors = cover_tokens(p[0..4 * n])
+        assert [x.value.clone() for x in colors] == ["#ff0000", "#00ff00", "#0000ff", "#660000"]
+    }
+    // Exactly one sample in each bin. None reaches 0.2 percent.
+    let all: Vec<u8> = []
+    for i in 0u64..512 {
+        all.push(((i / 64) * 32).to_u8())
+        all.push(((i / 8 % 8) * 32).to_u8())
+        all.push(((i % 8) * 32).to_u8())
+        all.push(255)
+    }
+    let flat = cover_tokens(all)
+    assert flat.len() == 4
+    for x in flat { assert x.value == "#000000" }
+}
+
+test "packed colours retain all shader values and signal near ties" {
+    assert cover_colors([]).is_none()
+    let tied: Vec<u8> = [255, 0, 0, 255, 0, 0, 255, 255]
+    let .Some(a) = cover_colors(tied) else {
+        assert false
+        return
+    }
+    assert a.near_tie && a.first == 0x0000ff
+    assert [v.value.clone() for v in a.tokens()] == ["#0000ff", "#ff0000", "#0000ff", "#000066"]
+    let red: Vec<u8> = [255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255]
+    let .Some(b) = cover_colors(red) else {
+        assert false
+        return
+    }
+    assert !b.near_tie && b.first == 0xff0000
+}
+
 test "a cover gives its colours" {
     let p: Vec<u8> = []
     for i in 0u64..4000 {
@@ -95,10 +195,23 @@ test "a cover gives its colours" {
     assert cover_tokens([]).is_empty()
 }
 
+test "work counts forward references once per call" {
+    let body: str = "fn helper() { }"
+    let before: str = "fn shade() { helper(); helper(); }"
+    assert work_of(body) == 0
+    // Opening brace, two four-token calls, and the empty body twice.
+    assert work_of("$before $body") == 11
+    assert work_of("$body $before") == 11
+    let deep: str = "fn helper() { second(); } fn second() { }"
+    assert work_of("$before $deep") == 21
+    assert work_of("$deep $before") == 21
+    assert work_of("fn shade() { sin(1.0); }") == 6
+}
+
 test "work is bounded before anything runs" {
     for l in looks() {
         let v = Visual.read(l.source)?
-        let _ = dbg((l.id.clone(), work_of(v.shader.wgsl())))
+        let _ = dbg((l.id.clone(), work_of(v.wgsl())))
         // No loop gets past 256 turns a pixel.
         assert !v.wgsl().contains("4096u) { break; }")
         if l.source.contains("for (") {

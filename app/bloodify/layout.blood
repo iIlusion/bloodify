@@ -28,16 +28,23 @@ pub const OFFERS_FOOT: f32 = 60.0
 pub const LINE_TOP: f32 = 188.0
 
 /// The page as blocks from top to bottom: its head, the column titles, the songs, the shelves, some air.
-pub struct Page { pub hero: f32 = 0.0, pub head: f32 = 0.0, pub rows: u64 = 0, pub shelves: Vec<f32> = [], pub end: f32 = 48.0 }
+pub struct Page {
+    pub hero: f32 = 0.0, pub head: f32 = 0.0, pub rows: u64 = 0
+    /// Equal lines of cards need just a count and a height. A list may have sections of different heights.
+    pub lines: u64 = 0, pub line_h: f32 = 0.0
+    pub shelves: Vec<f32> = [], pub end: f32 = 48.0
+}
 
 /// Which blocks show: `first..end`, and how far the first one's top lies below the page's.
 @derive(Copy)
 pub struct Span { pub first: u64, pub end: u64, pub top: f32 }
 
-pub fn Page.blocks(p: Page) -> u64 { 3 + p.rows + p.shelves.len() }
+pub fn Page.blocks(p: Page) -> u64 { 3 + p.rows + p.lines + p.shelves.len() }
+
+fn Page.shelf_h(p: Page, k: u64) -> f32 { if k < p.lines { p.line_h } else { p.shelves[k - p.lines] } }
 
 pub fn Page.height(p: Page) -> f32 {
-    let h = p.hero + p.head + p.rows.to_f32() * ROW + p.end
+    let h = p.hero + p.head + p.rows.to_f32() * ROW + p.end + p.lines.to_f32() * p.line_h
     for s in p.shelves { h += s }
     h
 }
@@ -49,14 +56,23 @@ priv fn Page.size(p: Page, block: u64) -> f32 {
     if block == 1 { return p.head }
     if block < 2 + p.rows { return ROW }
     let k = block - 2 - p.rows
-    if k < p.shelves.len() { p.shelves[k] } else { p.end }
+    if k < p.lines + p.shelves.len() { p.shelf_h(k) } else { p.end }
 }
 
 pub fn Page.span(p: Page, off: f32, view: f32) -> Span {
     let i: u64 = 0
     let y: f32 = 0.0 - off
-    // Past the head the rows are all alike.
-    if off > p.hero + p.head && p.rows > 0 {
+    // Jump to the first visible line, even far down a shelf of cards.
+    if p.lines > 0 && p.line_h > 0.0 && off >= p.top_of_row(p.rows) {
+        let past = off - p.top_of_row(p.rows)
+        let k = std.num.min((past / p.line_h).to_u64(), p.lines)
+        i = 2 + p.rows + k
+        y = k.to_f32() * p.line_h - past
+        if k > 0 && y > 0.0 {
+            i -= 1
+            y -= p.line_h
+        }
+    } else if off > p.hero + p.head && p.rows > 0 {
         let k = std.num.min(((off - p.hero - p.head) / ROW).to_u64(), p.rows)
         i = 2 + k
         y = p.top_of_row(k) - off
@@ -222,23 +238,23 @@ pub fn State.sorted(s: State) -> Option<Sorted> { if s.place is .List(u) { s.sor
 pub fn State.page(s: State) -> Page {
     let w = s.inner_w()
     match s.place {
-        .Home => Page { hero: s.home_hero(), shelves: [shelf_height(w, x.cards.len(), false) + 18.0 for x in s.home] }
+        .Home => Page { hero: s.home_hero(), lines: s.home.len(), line_h: shelf_height(w, 0, false) + 18.0 }
         .Search => {
             if !s.found.trouble.is_empty() { return Page { hero: 420.0 } }
             // One kind fills the page, each line of covers a block; else a few of each.
             if !s.find_only.is_empty() {
                 let (k, size) = cards(w)
                 let n = if s.found_shelf() is .Some(x) { x.cards.len() } else { 0 }
-                return Page { hero: FIND_HERO + 16.0, rows: s.row_count(), shelves: [size + 74.0 for _ in 0..(n + k - 1) / k], end: if s.found.coming { 112.0 } else { 48.0 } }
+                return Page { hero: FIND_HERO + 16.0, rows: s.row_count(), lines: (n + k - 1) / k, line_h: size + 74.0, end: if s.found.coming { 112.0 } else { 48.0 } }
             }
-            Page { hero: FIND_HERO, head: if s.found.songs.is_empty() { 0.0 } else { 58.0 }, rows: s.row_count(), shelves: [shelf_height(w, x.cards.len(), false) for x in s.found.shelves] }
+            Page { hero: FIND_HERO, head: if s.found.songs.is_empty() { 0.0 } else { 58.0 }, rows: s.row_count(), lines: s.found.shelves.len(), line_h: shelf_height(w, 0, false) }
         }
         .Equalizer => Page { hero: 664.0 }
         // Each line of covers is a block, so that only those in view are made.
         .Shelf { .. } => {
             let (k, size) = cards(w)
             let n = if s.open_shelf() is .Some(x) { x.cards.len() } else { 0 }
-            Page { hero: PAGE_TOP + 96.0, shelves: [size + 88.0 for _ in 0..(n + k - 1) / k] }
+            Page { hero: PAGE_TOP + 96.0, lines: (n + k - 1) / k, line_h: size + 88.0 }
         }
         .Settings => Page { hero: 1543.0 + s.folders.len().to_f32() * 40.0 + (if s.tray { 69.0 } else { 0.0 }) }
         .List(_) => {
@@ -261,11 +277,13 @@ pub fn State.home_hero(s: State) -> f32 {
 }
 pub fn State.tiles(s: State) -> u64 { if s.inner_w() > 860.0 { 4 } else if s.inner_w() > 620.0 { 3 } else { 2 } }
 
-pub fn State.off(s: State) -> f32 { s.scroll.get_cloned(s.place.key()) ?? 0.0 }
+pub fn State.off(s: State) -> f32 {
+    if s.place is .List(u) { s.scroll.get_cloned(u) ?? 0.0 } else { s.scroll.get_cloned(s.place.key()) ?? 0.0 }
+}
 pub fn State.most(s: State) -> f32 { std.f32.max(s.page().height() - s.main_h(), 0.0) }
 /// How far a list has to be rolled for its name and the columns' titles to stick at the top.
 pub fn State.sticks_at(s: State) -> f32 { s.hero_h() - TOP_H - NAME_H }
-pub fn State.sticks(s: State) -> bool { s.off() > s.sticks_at() && s.open_list() is .Some(_) }
+pub fn State.sticks(s: State) -> bool { s.place is .List(_) && s.off() > s.sticks_at() && s.open_list() is .Some(_) }
 /// Down to where something lies over the page's rows.
 pub fn State.over_h(s: State) -> f32 { if s.sticks() { TOP_H + NAME_H + (if s.titles_stick() { HEAD } else { 0.0 }) } else { TOP_H } }
 /// The columns' titles go with their songs: over an artist's albums they would mean nothing.
@@ -273,12 +291,14 @@ pub fn State.titles_stick(s: State) -> bool { s.sticks() && !s.on_artist() && s.
 
 /// The bar beside the page: how high it stands and how long it is; none when all fits. It keeps clear of what sticks at the
 /// top from the start, or it would jump while it is pulled.
-pub fn State.bar_at(s: State) -> Option<(f32, f32)> {
-    let (all, h) = (s.page().height(), s.main_h())
+pub fn State.bar_at(s: State) -> Option<(f32, f32)> { s.bar_for(s.page().height(), s.off()) }
+
+fn State.bar_for(s: State, all: f32, off: f32) -> Option<(f32, f32)> {
+    let h = s.main_h()
     if all <= h * 1.05 { return .None }
     let (top, room) = s.bar_room()
     let size = std.f32.max(h / all * room, 36.0)
-    .Some((top + s.off() / (all - h) * (room - size), size))
+    .Some((top + off / (all - h) * (room - size), size))
 }
 /// Where the bar may be: from here on, so much.
 pub fn State.bar_room(s: State) -> (f32, f32) {
@@ -299,12 +319,12 @@ pub fn State.line_top(s: State, own: bool) -> f32 {
 }
 /// How many rows of the Jam's queue somebody has put there, and how many come after them.
 pub fn State.jam_rows(s: State) -> (u64, u64) {
-    let asked = s.jam.line.filter({ x => x.queued }).len()
+    let asked: u64 = 0
+    for x in s.jam.line { if x.queued { asked += 1 } }
     (asked, s.jam.line.len() - asked)
 }
 /// The top of a row of the Jam's; between the two kinds lies one more head.
-pub fn State.jam_top(s: State, i: u64) -> f32 {
-    let (asked, _) = s.jam_rows()
+fn jam_top(asked: u64, i: u64) -> f32 {
     LINE_TOP + i.to_f32() * LINE_ROW + if asked > 0 && i >= asked { 44.0 } else { 0.0 }
 }
 /// What the Jam's rows take up above our own queue, each kind with the head of what follows.

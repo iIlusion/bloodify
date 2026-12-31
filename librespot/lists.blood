@@ -124,14 +124,65 @@ priv fn no_playlist(e: Error) -> Error {
     if e is .Http { status, .. } && (status == 404 || status == 400 || status == 403) { .NotFound { what: "that playlist, or it is private" } } else { e.clone() }
 }
 
+/// One read started by the library thread. Hand it to the matching operation
+/// or drop it on shutdown. Player requests can run while the server replies.
+pub struct Reading {
+    priv h: u64 = 0
+    priv variables: str = ""
+    priv retry_at: u64 = 0
+    priv queries: Vec<Ask> = []
+    priv handles: Vec<u64> = []
+}
+
+pub fn Reading.runs(r: Reading) -> bool needs { Web } {
+    if r.h != 0 && Web.going(r.h) is .Running { return true }
+    for h in r.handles { if Web.going(h) is .Running { return true } }
+    false
+}
+pub fn Reading.drop(move r: Reading) needs { Web } {
+    if r.h != 0 { Web.drop(r.h) }
+    for h in r.handles { Web.drop(h) }
+}
+
+/// Send at most one batch in advance. The caller will consume the responses in
+/// order through ask_many, including its normal per-request retry path.
+priv fn group_ahead(mut s: Session, move queries: Vec<Ask>) -> Reading needs { World } {
+    let handles: Vec<u64> = []
+    if s.client_calm <= std.sys.Clock.now() {
+        for i in 0..std.num.min(queries.len(), 6) {
+            let r = dress(mut s, queries[i]) ?? break
+            let h = Web.start(r)
+            if h == 0 { break }
+            handles.push(h)
+        }
+    }
+    Reading { queries, handles }
+}
+
+priv fn group_result(mut s: Session, move r: Reading) -> Vec<Vec<u8>> needs { World } fails { Error } {
+    let Reading { queries, handles, .. } = move r
+    ask_many(mut s, queries, move handles)?
+}
+
+priv fn read_ahead(mut s: Session, a: Ask) -> Reading needs { World } {
+    if s.config.route is .WebApi || s.client_calm > std.sys.Clock.now() { return Reading {} }
+    let r = dress(mut s, a) ?? return Reading {}
+    Reading { h: Web.start(r) }
+}
+
+pub fn Session.playlist_ahead(mut s: Session, uri: Uri, from: u64, count: u64) -> Reading needs { World } {
+    if !(uri.kind is .Playlist) { return Reading {} }
+    read_ahead(mut s, list_ask(uri, from, count))
+}
+
 /// Rows `from` to `from + count` of a playlist, with its name and length. A `count` of 0 reads only those.
-pub fn Session.playlist(mut s: Session, uri: Uri, from: u64 = 0, count: u64 = 500) -> Playlist needs { World } fails { Error } {
+pub fn Session.playlist(mut s: Session, uri: Uri, from: u64 = 0, count: u64 = 500, move reading: Reading = Reading {}) -> Playlist needs { World } fails { Error } {
     if !(uri.kind is .Playlist) { fail .BadLink { text: uri.text() } }
     let last: Error = .NoApp
     for way in ways(s, true) {
         try {
             if way is .WebApi { return web_playlist(mut s, uri, from, count)? }
-            let p = read_list(uri, ask(mut s, list_ask(uri, from, count))?)?
+            let p = read_list(uri, ask(mut s, list_ask(uri, from, count), reading.h)?)?
             if p.owner == s.account.user {
                 p.can_edit = true
                 p.can_rename = true
@@ -146,37 +197,84 @@ pub fn Session.playlist(mut s: Session, uri: Uri, from: u64 = 0, count: u64 = 50
     fail last
 }
 
-/// All rows of a playlist, however long: 1000 at a time, six such pages at once.
-pub fn Session.whole_playlist(mut s: Session, uri: Uri) -> Playlist needs { World } fails { Error } {
-    for _ in 0u64..4 {
-        let p = s.playlist(uri, 0, 1000)?
-        let asks: Vec<Ask> = []
-        let at = p.rows.len()
-        if at >= p.total { return p }
-        if at == 0 { fail .Garbled { doing: DOING_LIST, why: "it named no rows" } }
-        if s.config.route is .WebApi {
-            while p.rows.len() < p.total {
-                let more = web_playlist(mut s, uri, p.rows.len(), 1000)?
-                if more.rows.is_empty() { break }
-                for r in more.rows { p.rows.push(r.clone()) }
-            }
-            return p
-        }
-        while at < p.total {
-            asks.push(list_ask(uri, at, 1000))
-            at += 1000
-        }
-        let same = true
-        for body in ask_many(mut s, asks)? {
-            let q = read_list(uri, body)?
-            // Pages of two states of the list do not fit together.
-            if q.revision != p.revision || q.from != p.rows.len() { same = false }
-            if same { for r in q.rows { p.rows.push(r.clone()) } }
-        }
-        if same && p.rows.len() == p.total { return p }
-        Journal.note("the playlist changed while it was read; once more")
+/// Collect rows in bounded batches so a long playlist can yield to Play and Quit.
+/// A changed revision invalidates every row collected so far.
+pub struct PlaylistPages {
+    priv uri: Uri
+    priv head: Option<Playlist> = .None
+    priv changes: u64 = 0
+}
+
+/// The window may already have shown the first page. Only reuse a revision
+/// that we can check against the following pages.
+pub fn PlaylistPages.new(uri: Uri, move head: Option<Playlist> = .None) -> PlaylistPages {
+    if move head is .Some(p) && p.uri == uri && p.from == 0 && !p.rows.is_empty() && !p.revision.is_empty() {
+        return PlaylistPages { uri, head: .Some(move p) }
     }
-    fail .Changed { what: "The playlist" }
+    PlaylistPages { uri }
+}
+
+priv fn batch_for(p: Playlist) -> Vec<Ask> {
+    let asks: Vec<Ask> = []
+    let at = p.rows.len()
+    while at < p.total && asks.len() < 6 {
+        asks.push(list_ask(p.uri, at, 1000))
+        at += 1000
+    }
+    asks
+}
+
+pub fn Session.rows_ahead(mut s: Session, pages: PlaylistPages) -> Reading needs { World } {
+    if s.config.route is .WebApi { return Reading {} }
+    if pages.head is .Some(p) { return group_ahead(mut s, batch_for(p)) }
+    s.playlist_ahead(pages.uri, 0, 1000)
+}
+
+priv fn Playlist.append_page(mut p: Playlist, move q: Playlist) -> bool {
+    if q.revision != p.revision || q.from != p.rows.len() || q.rows.is_empty() || q.rows.len() > p.total - p.rows.len() { return false }
+    for r in move q.rows { p.rows.push(move r) }
+    true
+}
+
+/// Returns the finished list, or None if there is another batch to read.
+pub fn Session.rows_more(mut s: Session, mut pages: PlaylistPages, move reading: Reading = Reading {}) -> Option<Playlist> needs { World } fails { Error } {
+    let head = std.mem.replace(mut pages.head, .None)
+    let uri = pages.uri
+    if move head is .Some(p) {
+        if p.rows.len() >= p.total { return .Some(move p) }
+        if s.config.route is .WebApi {
+            let more = web_playlist(mut s, uri, p.rows.len(), 1000)?
+            if more.rows.is_empty() { return .Some(move p) }
+            for r in move more.rows { p.rows.push(move r) }
+        } else {
+            let bodies = if reading.queries.is_empty() { ask_many(mut s, batch_for(p))? } else { group_result(mut s, move reading)? }
+            for body in bodies {
+                if !p.append_page(read_list(uri, body)?) {
+                    pages.changes += 1
+                    if pages.changes >= 4 { fail .Changed { what: "The playlist" } }
+                    Journal.note("the playlist changed while it was read; once more")
+                    return .None
+                }
+            }
+        }
+        if p.rows.len() >= p.total { return .Some(move p) }
+        pages.head = .Some(move p)
+    } else {
+        let p = s.playlist(uri, 0, 1000, move reading)?
+        if p.rows.len() >= p.total { return .Some(move p) }
+        if p.rows.is_empty() { fail .Garbled { doing: DOING_LIST, why: "it named no rows" } }
+        pages.head = .Some(move p)
+    }
+    .None
+}
+
+/// All rows of a playlist, up to six pages of 1000 at a time.
+pub fn Session.whole_playlist(mut s: Session, uri: Uri, move head: Option<Playlist> = .None) -> Playlist needs { World } fails { Error } {
+    let pages = PlaylistPages.new(uri, move head)
+    loop {
+        let result = s.rows_more(mut pages)?
+        if move result is .Some(p) { return p }
+    }
 }
 
 /// The heads of many playlists at once, in the order asked.
@@ -238,28 +336,40 @@ priv fn root_path(s: Session) -> str {
     "/playlist/v2/user/$user/rootlist"
 }
 
+priv fn root_ask(s: Session, from: u64) -> Ask {
+    Ask {
+        path: "${root_path(s)}?decorate=revision,attributes,length,owner,capabilities,status_code&from=$from&length=500", doing: DOING_LIBRARY,
+    }
+}
+
+pub fn Session.library_ahead(mut s: Session) -> Reading needs { World } {
+    let a = root_ask(s, 0)
+    read_ahead(mut s, a)
+}
+
 /// The whole library list, and for each of its rows what `MetaItem` says.
-priv fn root_list(mut s: Session) -> (Playlist, Vec<Vec<u8>>) needs { World } fails { Error } {
+priv fn root_list(mut s: Session, started: u64 = 0) -> (Playlist, Vec<Vec<u8>>) needs { World } fails { Error } {
+    let first = started
     let nobody = Uri { kind: .Playlist, id: Id { hi: 0, lo: 0 } }
     for _ in 0u64..4 {
         let all = Playlist { uri: nobody }
         let facts: Vec<Vec<u8>> = []
         let same = true
         while same {
-            let body = ask(mut s, Ask {
-                path: "${root_path(s)}?decorate=revision,attributes,length,owner,capabilities,status_code&from=${all.rows.len()}&length=500", doing: DOING_LIBRARY,
-            })?
+            let a = root_ask(s, all.rows.len())
+            let body = ask(mut s, a, std.mem.replace(mut first, 0))?
             let page = read_list(nobody, body)?
             if all.revision.is_empty() {
                 all.revision = page.revision.clone()
                 all.total = page.total
             }
             same = page.revision == all.revision
-            for r in page.rows { all.rows.push(r.clone()) }
+            let end = page.rows.is_empty()
+            for r in move page.rows { all.rows.push(move r) }
             let contents = deep(body, [5], DOING_LIBRARY)?
             for f in parts(contents, DOING_LIBRARY)? { if f.n == 4 { facts.push(owned(cut(contents, f))) } }
             while facts.len() < all.rows.len() { facts.push([]) }
-            if page.rows.is_empty() || all.rows.len() >= all.total { break }
+            if end || all.rows.len() >= all.total { break }
         }
         if same { return (all, facts) }
     }
@@ -270,12 +380,12 @@ priv fn root_list(mut s: Session) -> (Playlist, Vec<Vec<u8>>) needs { World } fa
 pub fn Session.playlists(mut s: Session) -> Vec<Shelf> needs { World } fails { Error } { s.library()?.lists }
 
 /// The playlists with their folders. The Web API does not tell of folders.
-pub fn Session.library(mut s: Session) -> Library needs { World } fails { Error } {
+pub fn Session.library(mut s: Session, move reading: Reading = Reading {}) -> Library needs { World } fails { Error } {
     let last: Error = .NoApp
     for way in ways(s, true) {
         try {
             if way is .WebApi { return Library { lists: web_playlists(mut s)?, folders: [] } }
-            return client_library(mut s)?
+            return client_library(mut s, reading.h)?
         } catch { e => {
             last = e.clone()
             if !last.is_way_bound() { fail last }
@@ -285,8 +395,8 @@ pub fn Session.library(mut s: Session) -> Library needs { World } fails { Error 
     fail last
 }
 
-priv fn client_library(mut s: Session) -> Library needs { World } fails { Error } {
-    let (all, facts) = root_list(mut s)?
+priv fn client_library(mut s: Session, first: u64) -> Library needs { World } fails { Error } {
+    let (all, facts) = root_list(mut s, first)?
     let out: Vec<Shelf> = []
     let folders: Vec<Folder> = []
     // The numbers of the open ones.
@@ -339,28 +449,57 @@ priv fn client_library(mut s: Session) -> Library needs { World } fails { Error 
     Library { lists: out, folders }
 }
 
+priv fn name_query(user: str) -> Ask {
+    let name = ""
+    std.enc.push_percent(mut name, user, .Component)
+    Ask { path: "/user-profile-view/v3/profile/$name?playlist_limit=0&artist_limit=0", accept: "application/json", doing: "reading people's names" }
+}
+
+priv fn name_from(user: str, body: [u8]) -> str {
+    let v = std.json.Value.parse_bytes(body) ?? .Null
+    let n = text_at(v, "name")
+    if n.is_empty() { user.clone() } else { n }
+}
+
+/// The profile request made at startup. While it runs, the session can open songs.
+/// End it exactly once, with profile_name or drop.
+pub struct Profile { priv query: Ask, priv h: u64 }
+
+pub fn Session.profile_ahead(mut s: Session) -> Profile needs { World } fails { Error } {
+    rest_or_fail(s.client_calm)?
+    let query = name_query(s.account.user)
+    let h = Web.start(dress(mut s, query)?)
+    if h == 0 { fail .Garbled { doing: query.doing.clone(), why: "an address that can not be read" } }
+    Profile { query, h }
+}
+
+pub fn Profile.runs(p: Profile) -> bool needs { Web } { Web.going(p.h) is .Running }
+pub fn Profile.drop(p: Profile) needs { Web } { Web.drop(p.h) }
+
+pub fn Session.profile_name(mut s: Session, move p: Profile) -> str needs { World } fails { Error } {
+    let body = ask(mut s, p.query, p.h)?
+    name_from(s.account.user, body)
+}
+
+pub fn Session.people_ahead(mut s: Session, users: Vec<str>) -> Reading needs { World } {
+    let seen: Set<str> = Set.new()
+    let asks: Vec<Ask> = []
+    for u in users { if seen.insert(u.clone()) { asks.push(name_query(u)) } }
+    group_ahead(mut s, move asks)
+}
+
 /// What people call themselves, in the order asked; their user name again when Spotify does not say.
-pub fn Session.people(mut s: Session, users: Vec<str>) -> Vec<str> needs { World } fails { Error } {
+pub fn Session.people(mut s: Session, users: Vec<str>, move reading: Reading = Reading {}) -> Vec<str> needs { World } fails { Error } {
     let once: Vec<str> = []
     for u in users { if !once.contains(u) { once.push(u.clone()) } }
-    let asks: Vec<Ask> = []
-    for u in once {
-        let name = ""
-        std.enc.push_percent(mut name, u, .Component)
-        asks.push(Ask { path: "/user-profile-view/v3/profile/$name?playlist_limit=0&artist_limit=0", accept: "application/json", doing: "reading people's names" })
-    }
-    let bodies = try { ask_many(mut s, asks)? } catch { e => if e is .Http { .. } { [] } else { fail e } }
+    let bodies = try {
+        if reading.queries.is_empty() { ask_many(mut s, [name_query(u) for u in once])? }
+        else { group_result(mut s, move reading)? }
+    } catch { e => if e is .Http { .. } { [] } else { fail e } }
     let out: Vec<str> = []
     for u in users {
-        let name = u.clone()
-        for i in 0..bodies.len() {
-            if once[i] == u {
-                let v = std.json.Value.parse_bytes(bodies[i]) ?? .Null
-                let n = text_at(v, "name")
-                if !n.is_empty() { name = n }
-            }
-        }
-        out.push(move name)
+        let i = once.find_index({ n => n == u }) ?? bodies.len()
+        out.push(if i < bodies.len() { name_from(u, bodies[i]) } else { u.clone() })
     }
     out
 }
@@ -376,12 +515,21 @@ pub struct Lyrics {
     pub lines: Vec<Verse>
 }
 
+priv fn lyrics_ask(song: Uri) -> Ask {
+    Ask { path: "/color-lyrics/v2/track/${song.id.text()}", accept: "application/json", doing: "reading the lyrics" }
+}
+
+pub fn Session.lyrics_ahead(mut s: Session, song: Uri) -> Reading needs { World } {
+    if !(song.kind is .Track) { return Reading {} }
+    read_ahead(mut s, lyrics_ask(song))
+}
+
 /// The words of a song, `.None` when Spotify has none.
-pub fn Session.lyrics(mut s: Session, song: Uri) -> Option<Lyrics> needs { World } fails { Error } {
+pub fn Session.lyrics(mut s: Session, song: Uri, move reading: Reading = Reading {}) -> Option<Lyrics> needs { World } fails { Error } {
     let doing = "reading the lyrics"
     if !(song.kind is .Track) { return .None }
     let body = try {
-        ask(mut s, Ask { path: "/color-lyrics/v2/track/${song.id.text()}", accept: "application/json", doing: doing.clone() })?
+        ask(mut s, lyrics_ask(song), reading.h)?
     } catch {
         Error.Http { status: 404, .. } => return .None,
         e => fail e,

@@ -14,8 +14,10 @@ priv struct Book {
 
 priv const LINK: u32 = 0x80
 priv const DEAD: u32 = 0x40
-priv const ROOT_BITS: u64 = 10
-priv const SUB_BITS: u64 = 8
+// A byte indexes the common prefixes. Six-bit links keep long, sparse
+// branches from filling the cache with duplicate entries.
+priv const ROOT_BITS: u64 = 8
+priv const SUB_BITS: u64 = 6
 priv const NONE: u64 = 0xffff_ffff
 
 // A header of a few bytes can ask for huge tables. Real songs stay a hundred times below these.

@@ -247,11 +247,22 @@ priv fn zone_of(ahead: i64) -> str {
     if h == 0 { "UTC" } else if h > 0 { "Etc/GMT-$h" } else { "Etc/GMT+${0 - h}" }
 }
 
-/// Spotify's home page as its own apps show it, or the `part` of it behind one of its chips.
-pub fn Session.home_page(mut s: Session, part: str) -> HomePage needs { World } fails { Error } {
-    let doing = "reading Spotify's home page"
+priv fn home_variables(part: str) -> str needs { World } fails { Error } {
     let mark = std.enc.hex_str(random(16)?)
-    read_home(graph(mut s, "home", "{\"includeHomeChapterVideoCards\":false,\"homeEndUserIntegration\":\"INTEGRATION_WEB_PLAYER\",\"timeZone\":\"${time_zone()}\",\"sp_t\":\"$mark\",\"facet\":${quoted(part)},\"sectionItemsLimit\":10,\"includeEpisodeContentRatingsV2\":false}", doing)?)
+    "{\"includeHomeChapterVideoCards\":false,\"homeEndUserIntegration\":\"INTEGRATION_WEB_PLAYER\",\"timeZone\":\"${time_zone()}\",\"sp_t\":\"$mark\",\"facet\":${quoted(part)},\"sectionItemsLimit\":10,\"includeEpisodeContentRatingsV2\":false}"
+}
+
+/// Keep the same request ID on a retry.
+pub fn Session.home_ahead(mut s: Session, part: str) -> Reading needs { World } fails { Error } {
+    let variables = home_variables(part)?
+    let h = graph_start(mut s, "home", variables)
+    Reading { h, variables }
+}
+
+/// Spotify's home page as its own apps show it, or the `part` of it behind one of its chips.
+pub fn Session.home_page(mut s: Session, part: str, move reading: Reading = Reading {}) -> HomePage needs { World } fails { Error } {
+    let variables = if reading.variables.is_empty() { home_variables(part)? } else { reading.variables }
+    read_home(graph(mut s, "home", variables, "reading Spotify's home page", reading.h, reading.retry_at)?)
 }
 
 priv fn read_home(v: std.json.Value) -> HomePage {

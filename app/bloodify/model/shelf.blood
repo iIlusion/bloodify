@@ -45,12 +45,13 @@ priv fn Browse.wants(v: Browse, x: Side) -> bool {
 }
 
 /// Whether folders stand as such, or what is in them stands for itself.
-pub fn Browse.flat(v: Browse) -> bool { !(v.kind is .All | .Playlists) || !(v.whose is .Anyone) || !v.text.trim().is_empty() }
+pub fn Browse.flat(v: Browse) -> bool { !(v.kind is .All | .Playlists) || !(v.whose is .Anyone) || !v.text.trim_view().is_empty() }
 
 pub fn Browse.arrange(v: Browse, side: Vec<Side>) -> Vec<Shown> {
     let out: Vec<Shown> = []
     let words = [std.text.lower(w) for w in v.text.split(" ") if !w.is_empty()]
     let flat = v.flat()
+    let bytes: Vec<u8> = []
     let top: Vec<u64> = []
     let inner: Map<str, Vec<u64>> = Map.new()
     for i in 0..side.len() {
@@ -58,18 +59,14 @@ pub fn Browse.arrange(v: Browse, side: Vec<Side>) -> Vec<Shown> {
         if !v.wants(x) { continue }
         if flat {
             if x.folder { continue }
-            if !words.is_empty() {
-                let all = std.text.lower("${x.name} ${x.by}")
-                if words.any({ w => !all.contains(w) }) { continue }
-            }
+            if score_in(mut bytes, words, x.name, x.by) == 0 { continue }
             top.push(i)
-        } else if x.inside.is_empty() { top.push(i) } else {
-            let had = inner.get_cloned(x.inside) ?? []
-            had.push(i)
-            inner.insert(x.inside.clone(), had)
+        } else if x.inside.is_empty() { top.push(i) } else if v.open.contains(x.inside) {
+            if !inner.modify(x.inside, { mut had => had.push(i) }) { inner.insert(x.inside.clone(), [i]) }
         }
     }
-    v.put(side, top, inner, 0, mut out)
+    out.reserve(top.len())
+    v.put(side, top.view_of(), inner, 0, mut out)
     out
 }
 
@@ -85,28 +82,47 @@ priv fn day_of(side: Vec<Side>, i: u64, played: bool) -> i64 {
     day
 }
 
-priv fn Browse.put(v: Browse, side: Vec<Side>, those: Vec<u64>, inner: Map<str, Vec<u64>>, depth: u64, mut out: Vec<Shown>) {
-    // First by the part of the sidebar: what is pinned, what has a day or needs none, what has none. Then by day, then by name.
-    let line: Vec<(u64, i64, str, u64)> = []
-    for i in those {
-        let x = side[i]
-        if x.pinned > 0 && depth == 0 {
-            line.push((0, x.pinned.to_i64(), "", i))
-            continue
+priv fn Browse.put(v: Browse, side: Vec<Side>, those: [u64], inner: Map<str, Vec<u64>>, depth: u64, mut out: Vec<Shown>) {
+    if those.is_empty() { return }
+    // Pinned rows have their own order at the root. A child's pin is ignored.
+    let pinned: Vec<(u64, u64)> = []
+    if depth == 0 {
+        for i in those { if side[i].pinned > 0 { pinned.push((side[i].pinned, i)) } }
+        pinned.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+        for (_, i) in pinned { v.show(side, i, inner, depth, mut out) }
+    }
+    let n = those.len() - pinned.len()
+    if v.by is .Custom {
+        for i in those {
+            if depth > 0 || side[i].pinned == 0 { v.show(side, i, inner, depth, mut out) }
         }
-        line.push(match v.by {
-            .Recents | .Added => {
-                let day = day_of(side, i, v.by is .Recents)
-                (if day == 0 { 2 } else { 1 }, 0 - day, "", i)
-            }
-            .Alphabet => (1, 0, std.text.lower(x.name), i)
-            .Creator => (1, 0, "${std.text.lower(x.by)}\n${std.text.lower(x.name)}", i)
-            .Custom => (1, 0, "", i)
-        })
+    } else if v.by is .Recents | .Added {
+        let dates: Vec<(i64, u64)> = Vec.with_capacity(n)
+        for i in those {
+            if depth > 0 || side[i].pinned == 0 { dates.push((day_of(side, i, v.by is .Recents), i)) }
+        }
+        dates.sort_unstable_by { a, b =>
+            if a.0 == b.0 { a.1.cmp(b.1) } else if a.0 == 0 { .Greater } else if b.0 == 0 { .Less } else { b.0.cmp(a.0) }
+        }
+        for (_, i) in dates { v.show(side, i, inner, depth, mut out) }
+    } else {
+        let keys: Vec<u8> = Vec.with_capacity(n * (if v.by is .Alphabet { 16 } else { 32 }))
+        let names: Vec<(u64, u64, u64)> = Vec.with_capacity(n)
+        for i in those {
+            let x = side[i]
+            if depth == 0 && x.pinned > 0 { continue }
+            let from = keys.len()
+            if v.by is .Creator { lower_name(mut keys, x.by); keys.push_byte(10) }
+            lower_name(mut keys, x.name)
+            names.push((from, keys.len(), i))
+        }
+        let all = keys.view_of()
+        names.sort_by { a, b => std.bytes.cmp(all[a.0..a.1], all[b.0..b.1]).then(a.2.cmp(b.2)) }
+        for (_, _, i) in names { v.show(side, i, inner, depth, mut out) }
     }
-    line.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else if a.1 != b.1 { a.1.cmp(b.1) } else if a.2 != b.2 { a.2.cmp(b.2) } else { a.3.cmp(b.3) } }
-    for (_, _, _, i) in line {
-        out.push(Shown { i, depth })
-        if side[i].folder && v.open.contains(side[i].uri) && inner.get_view(side[i].uri) is .Some(its) { v.put(side, its.to_owned(), inner, depth + 1, mut out) }
-    }
+}
+
+priv fn Browse.show(v: Browse, side: Vec<Side>, i: u64, inner: Map<str, Vec<u64>>, depth: u64, mut out: Vec<Shown>) {
+    out.push(Shown { i, depth })
+    if side[i].folder && v.open.contains(side[i].uri) && inner.get_view(side[i].uri) is .Some(its) { v.put(side, its.view_of(), inner, depth + 1, mut out) }
 }

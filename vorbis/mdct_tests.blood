@@ -9,8 +9,8 @@ priv fn turn_error(half: u64) -> f64 {
         lines.push((r >> 8).to_f32() / 8_388_608.0 - 1.0)
     }
     let out: Vec<f32> = Vec.filled(half, 0.0)
-    let room = new_room(half)
-    turn(new_mdct(half), lines, mut room, mut out)
+    let scratch: Vec<f32> = Vec.filled(half, 0.0)
+    turn(new_mdct(half), lines, mut scratch, mut out)
     let worst: f64 = 0.0
     for n in 0..half {
         let sum: f64 = 0.0
@@ -29,5 +29,23 @@ test "the fast transform is the plain one, for all block sizes" {
     while half <= 4096 {
         assert turn_error(half) < 0.000001
         half *= 2
+    }
+}
+
+test "short and long windows can alternate in a single transform buffer" {
+    let scratch: Vec<f32> = Vec.filled(4096, 0.0)
+    let out: Vec<f32> = Vec.filled(4096, 7.0)
+    let lines: Vec<f32> = Vec.filled(4096, 0.0)
+    for half in [4096u64, 32, 2048, 64, 128, 4096, 256, 1024, 512, 32] {
+        let table = new_mdct(half)
+        let prev = out[4095]
+        lines[half - 1] = 1.0
+        turn(table, lines, mut scratch, mut out)
+        let expected = std.f64.cos(std.f64.PI * (2 * half - 1).to_f64() / (4 * half).to_f64())
+        assert (out[0].to_f64() - expected).abs() < 0.000001
+        if half < 4096 { assert out[4095] == prev }
+        lines[half - 1] = 0.0
+        turn(table, lines, mut scratch, mut out)
+        for i in 0..half { assert out[i] == 0.0 }
     }
 }

@@ -22,7 +22,8 @@
 #define SWEEP 882 // frames for the volume from 0 to 1: 20 ms
 #define TAIL 220  // frames in which the last sample dies away when nothing follows it: 5 ms
 #define MOMENTS 256
-#define KEPT (3 * RATE) // frames kept behind those handed over, for going back to what was heard
+#define BRIEF (RATE / 8) // ordinary devices only need the frames ahead of the ear
+#define KEPT (3 * RATE)  // keep more for long latencies and while a change of device is in doubt
 
 #define MS 1000000ull // in ns
 // When another output becomes the default, it may be a choice, or the old one may be going away.
@@ -31,7 +32,8 @@
 #define NAP (500 * MS)     // from the end of a pause's fade to letting the device sleep
 #define TRY (100 * MS)     // between tries to start while Windows settles
 #define TRIES (6000 * MS)  // how long to try
-#define WATCH (500 * MS)   // between looks at which output is the default
+#define WATCH (500 * MS)   // between checks while the default output is changing
+#define CHECK (30000 * MS) // guard against a missed notification (e.g. an audio service restart)
 #define DRAIN (1000 * MS)  // the longest wait for the last frames before a change of device
 #define LEAD 400000        // how far ahead the device is filled, in units of 100 ns: 40 ms
 
@@ -46,7 +48,10 @@ struct moment {
 
 struct sm_speaker {
     float *ring;
-    uint64_t mask;
+    uint64_t capacity; // room plus history, in frames
+    SRWLOCK layout; // only the writer and a one-time extension take it, neither waits
+    uint64_t earliest; // earliest frame copied during the extension
+    bool extend;
     uint64_t room; // most frames that may lie in the ring
 
     // The caller's side. Counts of frames since the beginning, so they only grow.
@@ -80,7 +85,8 @@ struct sm_speaker {
     _Atomic uint64_t latency; // ns from the callback's time to the ear
 
     HANDLE thread, wish, room_there, ready;
-    bool raw;
+    bool raw, prepared;
+    _Atomic uint64_t prepare_until;
     int32_t first_error;
     IMMDeviceEnumerator *all;
     IMMDevice *device;
@@ -88,7 +94,10 @@ struct sm_speaker {
     IAudioClient *client;
     IAudioRenderClient *render;
     uint32_t size;          // of the device's buffer, in frames
+    bool batch;             // room for two engine passes between writes
     uint64_t started_beats; // `beats` when it was started
+    bool watching;
+    uint64_t generation;
     uint64_t looked, doubt_since, doubt_frame, hold_since, idle_since, tries_since;
 };
 
@@ -96,6 +105,8 @@ static uint64_t now_ns(void) {
     LARGE_INTEGER t, f;
     QueryPerformanceCounter(&t);
     QueryPerformanceFrequency(&f);
+    // Common Windows clock. Other hosts keep the quotient and remainder path.
+    if (f.QuadPart == 10000000) return (uint64_t)t.QuadPart * 100;
     return (uint64_t)(t.QuadPart / f.QuadPart) * 1000000000ull + (uint64_t)(t.QuadPart % f.QuadPart) * 1000000000ull / (uint64_t)f.QuadPart;
 }
 
@@ -130,25 +141,34 @@ static float step_level(struct sm_speaker *s, float want) {
 }
 
 // Plays up to `n` frames from the ring, fading towards `open`; ends early when it is closed.
+// In stable playback the volume is constant and the device samples
+// never overlap the ring.
+__attribute__((target("avx2")))
+static void scaled(float *restrict out, const float *restrict in, uint64_t n, float gain) {
+    for (uint64_t i = 0; i < n; ++i) out[i] = in[i] * gain;
+}
+
 static uint32_t play(struct sm_speaker *s, float *out, uint64_t from, uint32_t n, bool open) {
     float want = atomic_load_explicit(&s->volume, memory_order_relaxed);
     if (s->fade == 0) s->level = want; // nobody hears it jump
+    uint64_t at = from % s->capacity;
     uint32_t i = 0;
     while (i < n) {
         if (open && s->fade == 1 && s->level == want) {
             // The usual case: whole pieces.
-            uint64_t at = (from + i) & s->mask;
-            uint64_t piece = s->mask + 1 - at < n - i ? s->mask + 1 - at : n - i;
+            uint64_t piece = s->capacity - at < n - i ? s->capacity - at : n - i;
             if (want == 1) memcpy(out + 2 * i, s->ring + 2 * at, piece * 8);
-            else for (uint64_t k = 0; k < 2 * piece; k++) out[2 * i + k] = s->ring[2 * at + k] * want;
+            else scaled(out + 2 * i, s->ring + 2 * at, 2 * piece, want);
             i += (uint32_t)piece;
+            at = 0; // either the piece reached the end of the ring or we're done
             continue;
         }
         if (!open && s->fade == 0) break;
         float gain = step_fade(s, open) * step_level(s, want);
-        const float *in = s->ring + 2 * ((from + i) & s->mask);
+        const float *in = s->ring + 2 * at;
         out[2 * i] = in[0] * gain;
         out[2 * i + 1] = in[1] * gain;
+        if (++at == s->capacity) at = 0;
         i++;
     }
     return i;
@@ -228,19 +248,50 @@ static void render(struct sm_speaker *s, float *out, uint32_t n, uint64_t at) {
 // ---- The caller's side ----
 
 struct sm_speaker *sm_speaker_new(uint64_t room) {
-    uint64_t size = 1024;
-    while (size < room + KEPT) size *= 2;
+    // Keep space for the full queue independently of how much history is needed.
+    if (room > SIZE_MAX / (2 * sizeof(float)) - KEPT) return NULL;
+    uint64_t size = room + BRIEF;
     struct sm_speaker *s = _aligned_malloc(sizeof *s, 128);
     if (!s) return NULL;
     memset(s, 0, sizeof *s);
     s->ring = calloc(size, 8);
     if (!s->ring) { _aligned_free(s); return NULL; }
-    s->mask = size - 1;
+    InitializeSRWLock(&s->layout);
+    s->capacity = size;
     s->room = room;
     s->last = UINT64_MAX;
     s->volume = 1;
     s->quiet = true;
     return s;
+}
+
+// Called on the reader's thread. Nothing changes on the ordinary render path.
+// Keep absolute frame numbers across both wraps, including any unplayed frames.
+static void keep_history(struct sm_speaker *s) {
+    uint64_t was = s->capacity, size = s->room + KEPT;
+    if (was == size) return;
+    s->extend = false;
+    float *ring = malloc(size * 8);
+    if (!ring) return; // keep the smaller history if the machine is out of memory
+    if (!TryAcquireSRWLockExclusive(&s->layout)) {
+        s->extend = true; // retry at the next buffer
+        free(ring);
+        return;
+    }
+    float *old = s->ring;
+    uint64_t end = atomic_load_explicit(&s->written, memory_order_acquire);
+    s->earliest = end > was ? end - was : 0;
+    for (uint64_t i = s->earliest; i < end;) {
+        uint64_t from = i % was, to = i % size, n = end - i;
+        if (n > was - from) n = was - from;
+        if (n > size - to) n = size - to;
+        memcpy(ring + 2 * to, old + 2 * from, n * 8);
+        i += n;
+    }
+    s->ring = ring;
+    s->capacity = size;
+    ReleaseSRWLockExclusive(&s->layout);
+    free(old);
 }
 
 static void soon(struct sm_speaker *s);
@@ -251,11 +302,19 @@ uint64_t sm_speaker_write(struct sm_speaker *s, const float *in, size_t samples)
     uint64_t n = samples / 2;
     if (used >= s->room) return 0;
     if (n > s->room - used) n = s->room - used;
-    uint64_t at = written & s->mask, piece = s->mask + 1 - at < n ? s->mask + 1 - at : n;
+    if (!TryAcquireSRWLockExclusive(&s->layout)) return 0;
+    uint64_t at = written % s->capacity, piece = s->capacity - at < n ? s->capacity - at : n;
     memcpy(s->ring + 2 * at, in, piece * 8);
-    memcpy(s->ring, in + 2 * piece, (n - piece) * 8);
+    if (piece < n) memcpy(s->ring, in + 2 * piece, (n - piece) * 8);
     atomic_store_explicit(&s->written, written + n, memory_order_release);
+    ReleaseSRWLockExclusive(&s->layout);
     return n;
+}
+
+// A paused prime doesn't request a device. Only an explicit play can do so.
+void sm_speaker_prepare(struct sm_speaker *s) {
+    s->prepare_until = now_ns() + 1500 * MS;
+    soon(s);
 }
 
 void sm_speaker_play(struct sm_speaker *s, bool on) {
@@ -264,6 +323,7 @@ void sm_speaker_play(struct sm_speaker *s, bool on) {
         s->error = 0;
     }
     s->playing = on;
+    s->prepare_until = 0;
     soon(s);
 }
 
@@ -318,7 +378,7 @@ void sm_speaker_state(struct sm_speaker *s, uint64_t now, struct sm_speaker_stat
     uint64_t read = s->read, written = s->written;
     out->heard = at > flushed ? at - flushed : 0;
     out->queued = written - (read > flushed ? read : flushed);
-    if (out->queued > s->mask + 1) out->queued = s->mask + 1; // asked beside a busy writer
+    if (out->queued > s->room + KEPT) out->queued = s->room + KEPT; // asked beside a busy writer
     out->underruns = s->underruns;
     out->missing = s->missing;
     out->latency_ns = s->latency;
@@ -328,14 +388,16 @@ void sm_speaker_state(struct sm_speaker *s, uint64_t now, struct sm_speaker_stat
 }
 
 void sm_speaker_pull(struct sm_speaker *s, float *out, size_t samples, uint64_t at) {
+    keep_history(s); // the caller may simulate an arbitrary output latency
     render(s, out, (uint32_t)(samples / 2), at);
 }
 
 // Only while no device plays: the frames from `heard` on are to be played again. They were handed
 // over, but the device never played them.
 static void go_back(struct sm_speaker *s, uint64_t heard) {
-    uint64_t read = s->read, most = s->mask + 1 - s->room;
+    uint64_t read = s->read, most = s->capacity - s->room;
     if (heard + most < read) heard = read - most;
+    if (heard < s->earliest) heard = s->earliest;
     if (heard > read) heard = read;
     // A flush was before or after it all; what it drops stays dropped.
     if (heard < s->dropped) heard = s->dropped;
@@ -369,6 +431,32 @@ static const GUID ours_client2 = {0x726778CD, 0xF60A, 0x4EDA, {0x82, 0xDE, 0xE4,
 static const GUID ours_render = {0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
 static const GUID ours_float = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
 
+// A process-lifetime listener. The callbacks never wait, touch the speaker or hold a device.
+// Each speaker checks the new default on its own thread, at the next buffer boundary.
+static _Atomic uint64_t changes;
+static HRESULT STDMETHODCALLTYPE watch_ask(IMMNotificationClient *self, REFIID id, void **out) {
+    static const GUID watch_id = {0x7991EEC9, 0x7E89, 0x4D85, {0x83, 0x90, 0x6C, 0x70, 0x3C, 0xEC, 0x60, 0xC0}};
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!IsEqualGUID(id, &IID_IUnknown) && !IsEqualGUID(id, &watch_id)) return E_NOINTERFACE;
+    *out = self;
+    self->lpVtbl->AddRef(self);
+    return S_OK;
+}
+static ULONG STDMETHODCALLTYPE watch_addref(IMMNotificationClient *) { return 2; }
+static ULONG STDMETHODCALLTYPE watch_release(IMMNotificationClient *) { return 1; }
+static HRESULT STDMETHODCALLTYPE watch_state(IMMNotificationClient *, LPCWSTR, DWORD) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE watch_device(IMMNotificationClient *, LPCWSTR) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE watch_property(IMMNotificationClient *, LPCWSTR, const PROPERTYKEY) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE watch_default(IMMNotificationClient *, EDataFlow flow, ERole role, LPCWSTR) {
+    if (flow == eRender && role == eMultimedia) atomic_fetch_add_explicit(&changes, 1, memory_order_relaxed);
+    return S_OK;
+}
+static IMMNotificationClientVtbl watch_table = {
+    watch_ask, watch_addref, watch_release, watch_state, watch_device, watch_device, watch_default, watch_property
+};
+static IMMNotificationClient listener = {&watch_table};
+
 static IMMDevice *default_device(struct sm_speaker *s) {
     IMMDevice *d = NULL;
     return SUCCEEDED(s->all->lpVtbl->GetDefaultAudioEndpoint(s->all, eRender, eMultimedia, &d)) ? d : NULL;
@@ -376,7 +464,8 @@ static IMMDevice *default_device(struct sm_speaker *s) {
 
 // Lets go of the device. What it was given and never played will be played again.
 static void drop_device(struct sm_speaker *s, uint64_t heard) {
-    if (s->client) s->client->lpVtbl->Stop(s->client);
+    if (s->client && !s->prepared) s->client->lpVtbl->Stop(s->client);
+    s->prepared = false;
     go_back(s, heard);
     LET_GO(s->render);
     LET_GO(s->client);
@@ -387,11 +476,28 @@ static void drop_device(struct sm_speaker *s, uint64_t heard) {
     s->doubt_since = 0;
 }
 
+// With four ordinary engine periods buffered, the thread can wait for a
+// command instead of servicing every event. Short or unfamiliar endpoints
+// stay on the event path.
+static bool enough_room(UINT32 size, REFERENCE_TIME period) {
+    return size >= RATE * 40 / 1000 && period > 0 && period <= 100000;
+}
+
+// Never delay a transport change, a fade, or recovery after a dropout.
+static bool steady_output(const struct sm_speaker *s) {
+    return s->batch && s->client && s->beats > s->started_beats + 4 &&
+           s->playing && !s->hold && !s->doubt_since && !s->starved &&
+           s->fade == 1 && s->level == s->volume && s->dropped == s->flushed;
+}
+
 // Gives the device as much as it has room for.
 static HRESULT fill(struct sm_speaker *s) {
     UINT32 waits = 0;
     HRESULT e = s->client->lpVtbl->GetCurrentPadding(s->client, &waits);
     if (FAILED(e)) return e;
+    // If scheduling left under 16 ms in reserve, use events for the rest
+    // of this connection. The initial fill always starts empty.
+    if (s->batch && s->beats != s->started_beats && waits < (RATE * 16 + 999) / 1000) s->batch = false;
     uint32_t n = s->size - waits;
     if (!n) return S_OK;
     BYTE *out;
@@ -402,7 +508,9 @@ static HRESULT fill(struct sm_speaker *s) {
     return s->render->lpVtbl->ReleaseBuffer(s->render, n, 0);
 }
 
-static HRESULT open_device(struct sm_speaker *s) {
+static HRESULT prepare_device(struct sm_speaker *s) {
+    s->generation = atomic_load_explicit(&changes, memory_order_relaxed);
+    s->looked = now_ns();
     s->device = default_device(s);
     if (!s->device) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     HRESULT e = s->device->lpVtbl->GetId(s->device, &s->id);
@@ -424,11 +532,28 @@ static HRESULT open_device(struct sm_speaker *s) {
     if (SUCCEEDED(e)) e = s->client->lpVtbl->GetBufferSize(s->client, &s->size);
     if (SUCCEEDED(e)) e = s->client->lpVtbl->GetService(s->client, &ours_render, (void **)&s->render);
     REFERENCE_TIME late = 0;
-    if (SUCCEEDED(e) && SUCCEEDED(s->client->lpVtbl->GetStreamLatency(s->client, &late))) s->latency = (uint64_t)late * 100;
     if (SUCCEEDED(e)) {
+        HRESULT known = s->client->lpVtbl->GetStreamLatency(s->client, &late);
+        if (SUCCEEDED(known)) s->latency = (uint64_t)late * 100;
+        // The full device queue and its latency must fit with at least 25 ms to spare.
+        uint64_t ahead = (uint64_t)s->size * 1000000000 / RATE;
+        if (FAILED(known) || s->latency + ahead + 25 * MS > BRIEF * 1000000000ull / RATE) keep_history(s);
+    }
+    if (SUCCEEDED(e)) {
+        REFERENCE_TIME period;
+        s->batch = SUCCEEDED(s->client->lpVtbl->GetDevicePeriod(s->client, &period, NULL)) &&
+                   enough_room(s->size, period);
         s->started_beats = s->beats;
-        e = fill(s);
-        if (SUCCEEDED(e)) e = s->client->lpVtbl->Start(s->client);
+    }
+    return e;
+}
+
+static HRESULT start_device(struct sm_speaker *s) {
+    HRESULT e = fill(s);
+    if (SUCCEEDED(e)) {
+        // A notification from the previous stream may still be pending.
+        ResetEvent(s->room_there);
+        e = s->client->lpVtbl->Start(s->client);
     }
     return e;
 }
@@ -447,28 +572,46 @@ static void lost(struct sm_speaker *s, uint64_t heard) {
 }
 
 static bool other_is_default(struct sm_speaker *s) {
+    uint64_t generation = atomic_load_explicit(&changes, memory_order_relaxed);
     IMMDevice *d = default_device(s);
     wchar_t *id = NULL;
     // No answer means: ours is going, or nothing has changed.
-    bool other = d && SUCCEEDED(d->lpVtbl->GetId(d, &id)) && wcscmp(id, s->id);
+    bool known = d && SUCCEEDED(d->lpVtbl->GetId(d, &id));
+    bool other = known && wcscmp(id, s->id);
+    if (known && !other) s->generation = generation;
     CoTaskMemFree(id);
     LET_GO(d);
     return other;
 }
 
 // One look at everything, and the next thing done. Answers how long to wait for news, in ns.
-static uint64_t step(struct sm_speaker *s) {
-    uint64_t now = now_ns();
-    if (s->client && FAILED(fill(s))) lost(s, s->doubt_since ? s->doubt_frame : heard_by(s, now));
+static uint64_t step(struct sm_speaker *s, uint64_t now) {
+    if (s->extend) keep_history(s);
+    if (s->prepared) {
+        // No buffer has been sent to this endpoint yet. A pause, lost connection or
+        // changed default must not leave us holding it or start sound by itself.
+        if (s->dropped != s->flushed) go_back(s, s->flushed);
+        uint64_t until = s->prepare_until;
+        if (!s->playing && until > now && !s->closing) return until - now + MS - 1;
+        bool changed = !s->watching || s->generation != atomic_load_explicit(&changes, memory_order_relaxed);
+        if (!s->playing || (changed && other_is_default(s))) drop_device(s, s->floor);
+        else {
+            s->prepared = false;
+            if (FAILED(start_device(s))) drop_device(s, s->floor);
+        }
+    } else if (s->client && FAILED(fill(s))) lost(s, s->doubt_since ? s->doubt_frame : heard_by(s, now));
 
     // Is another output the default now? Then off to that one, when ours still plays after a while.
     if (!s->playing) s->doubt_since = 0;
-    else if (s->client && !s->hold && now - s->looked >= WATCH) {
+    else if (s->client && !s->hold && now - s->looked >= WATCH &&
+             (!s->watching || s->doubt_since || now - s->looked >= CHECK ||
+              s->generation != atomic_load_explicit(&changes, memory_order_relaxed))) {
         s->looked = now;
         if (!other_is_default(s)) s->doubt_since = 0;
         else if (!s->doubt_since) {
             s->doubt_since = now;
             s->doubt_frame = heard_by(s, now);
+            keep_history(s);
         } else if (now - s->doubt_since >= DOUBT) {
             s->hold = true;
             s->hold_since = now;
@@ -478,7 +621,8 @@ static uint64_t step(struct sm_speaker *s) {
     if (s->hold && ((s->quiet && heard_by(s, now) >= s->read) || now - s->hold_since >= DRAIN)) drop_device(s, heard_by(s, now));
 
     if (s->playing && !s->client) {
-        HRESULT e = open_device(s);
+        HRESULT e = prepare_device(s);
+        if (SUCCEEDED(e)) e = start_device(s);
         if (FAILED(e)) {
             drop_device(s, heard_by(s, now));
             if (!s->tries_since) s->tries_since = now;
@@ -501,6 +645,15 @@ static uint64_t step(struct sm_speaker *s) {
     s->idle_since = 0;
     // No device to do it: drop what was flushed here.
     if (s->dropped != s->flushed) go_back(s, s->flushed);
+    uint64_t until = s->prepare_until;
+    if (until > now && !s->closing) {
+        if (SUCCEEDED(prepare_device(s))) {
+            s->prepared = true;
+            return until - now + MS - 1;
+        }
+        s->prepare_until = 0;
+        drop_device(s, s->floor);
+    }
     return 0;
 }
 
@@ -513,20 +666,40 @@ static DWORD WINAPI run(void *arg) {
         if (!d) e = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         LET_GO(d);
     }
+    if (SUCCEEDED(e)) s->watching = SUCCEEDED(s->all->lpVtbl->RegisterEndpointNotificationCallback(s->all, &listener));
     s->first_error = FAILED(e) ? e : 0;
     SetEvent(s->ready);
     DWORD task = 0;
     HANDLE pro = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
     while (SUCCEEDED(e) && !s->closing) {
-        uint64_t ns = step(s);
+        uint64_t begin = now_ns();
+        uint64_t ns = step(s, begin);
+        if (steady_output(s) && now_ns() - begin < 2 * MS) {
+            // Keep WASAPI's event for fallback. Pause, flush and shutdown
+            // still interrupt this wait immediately on their own event.
+            WaitForSingleObject(s->wish, 15);
+            continue;
+        }
         HANDLE news[2] = {s->wish, s->room_there};
         WaitForMultipleObjects(2, news, FALSE, ns ? (DWORD)(ns / MS) : INFINITE);
     }
     if (pro) AvRevertMmThreadCharacteristics(pro);
     if (s->client || s->device) drop_device(s, s->floor);
+    if (s->watching) s->all->lpVtbl->UnregisterEndpointNotificationCallback(s->all, &listener);
     LET_GO(s->all);
     if (SUCCEEDED(com)) CoUninitialize();
     return 0;
+}
+
+// The thread that decodes and refills the ring can be starved even if the
+// WASAPI thread runs on time. Register the former only while music plays.
+uint64_t sm_feeder_begin(void) {
+    DWORD index = 0;
+    return (uintptr_t)AvSetMmThreadCharacteristicsW(L"Audio", &index);
+}
+
+void sm_feeder_end(uint64_t task) {
+    if (task) AvRevertMmThreadCharacteristics((HANDLE)(uintptr_t)task);
 }
 
 void sm_speaker_raw(struct sm_speaker *s) { s->raw = true; }

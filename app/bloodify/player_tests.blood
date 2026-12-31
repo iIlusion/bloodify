@@ -1,6 +1,129 @@
 namespace bloodify
 
+test "the visual folder keeps unchanged files and reloads edits, renames and deletions" {
+    provide { std.sys.Host, MacAny } {
+        let dir = "out/visuals-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all("out")?
+        std.sys.Fs.create_dir(dir)?
+        defer { std.sys.Fs.remove_tree(dir) ?? {} }
+        std.sys.write_text("$dir/z.wgsl", "last")?
+        std.sys.write_text("$dir/hide.txt", "not a visual")?
+        std.sys.write_text("$dir/.hidden.wgsl", "hidden")?
+        let files = own_files(dir, [])
+        assert files.len() == 1 && files[0].source == "last"
+        assert !refresh_own(dir, mut files)
+        let handle = if std.os.target() is .Windows { MacAny.watch_visuals(dir) } else { 0u64 }
+        defer { if std.os.target() is .Windows && handle != 0 { MacAny.unwatch_visuals(handle) } }
+        std.sys.write_text("$dir/a.wgsl", "first")?
+        if std.os.target() is .Windows && handle != 0 {
+            let signal = MacAny.visuals_changed(handle)
+            for _ in 0..100u64 {
+                if signal != 0 { break }
+                std.sys.Clock.sleep(std.time.millis(10))
+                signal = MacAny.visuals_changed(handle)
+            }
+            assert signal == 1
+        }
+        std.sys.write_text("$dir/b.wgsl", "middle")?
+        assert refresh_own(dir, mut files)
+        assert [f.source.clone() for f in files] == ["first", "middle", "last"]
+        std.sys.write_text("$dir/b.wgsl", "edit")?
+        assert refresh_own(dir, mut files)
+        assert [f.source.clone() for f in files] == ["first", "edit", "last"]
+        std.sys.Fs.rename("$dir/b.wgsl", "$dir/c.wgsl")?
+        std.sys.Fs.remove("$dir/a.wgsl")?
+        assert refresh_own(dir, mut files)
+        assert [f.id.clone() for f in files] == ["own:c.wgsl", "own:z.wgsl"]
+        assert !refresh_own(dir, mut files)
+        std.sys.Fs.remove("$dir/z.wgsl")?
+        assert refresh_own(dir, mut files) && files.len() == 1 && files[0].source == "edit"
+        std.sys.Fs.remove("$dir/c.wgsl")?
+        assert refresh_own(dir, mut files) && files.is_empty()
+        assert !refresh_own(dir, mut files)
+    }
+}
+
+test "the visual menu keeps only controls and diagnostics between edits" {
+    provide { std.sys.Host } {
+        let dir = "out/looks-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all("out")?
+        std.sys.Fs.create_dir(dir)?
+        defer { std.sys.Fs.remove_tree(dir) ?? {} }
+        let text = visuals.built_in("melt") ?? ""
+        let replacement = visuals.built_in("tunnel") ?? ""
+        std.sys.write_text("$dir/a.wgsl", text)?
+        std.sys.write_text("$dir/c.wgsl", "fn invalid")?
+        let files = own_files(dir, [])
+        let n = visuals.looks().len()
+        let v = visuals.Visual.read(text, false)?
+        let original = info(files[0].id, text, true)
+        files[0].rendered(v)
+        assert files[0].source.is_empty()
+        let first = look_list(mut files)
+        assert first.len() == n + 2
+        assert first[n].name == original.name && first[n].about == original.about
+        assert [p.name.clone() for p in first[n].sliders] == [p.name.clone() for p in original.sliders]
+        assert !first[n].sliders.is_empty()
+        assert first[n].trouble.is_empty() && !first[n + 1].trouble.is_empty()
+        assert files[0].source.is_empty() && files[0].text(dir) == text
+        assert !refresh_own(dir, mut files)
+
+        std.sys.write_text("$dir/b.wgsl", replacement)?
+        assert refresh_own(dir, mut files)
+        assert files[0].source.is_empty() && files[2].source.is_empty()
+        assert files[1].source == replacement && files[1].text(dir) == replacement
+        let more = look_list(mut files)
+        assert more.len() == n + 3 && more[n].sliders.len() == first[n].sliders.len()
+        assert more[n].name == first[n].name && more[n + 2].trouble == first[n + 1].trouble
+        assert more[n + 1].trouble.is_empty() && more[n + 1].name != more[n].name
+
+        std.sys.write_text("$dir/a.wgsl", replacement)?
+        assert refresh_own(dir, mut files)
+        assert files[0].source == replacement && files[1].source.is_empty()
+        let last = look_list(mut files)
+        assert last[n].name == more[n + 1].name && files[0].text(dir) == replacement
+        std.sys.Fs.remove("$dir/a.wgsl")?
+        assert files[0].text(dir).is_empty()
+        assert refresh_own(dir, mut files)
+        assert files.len() == 2 && files[0].text(dir) == replacement
+    }
+}
+
+test "a closed visual counts time without retaining sound" {
+    let r = Ring.new(false)
+    let out: Vec<f32> = []
+    r.anew(3)
+    r.add([1.0, 2.0, 3.0, 4.0])
+    assert r.end == 2 && r.part(0, 2, mut out) == 2 && out.is_empty()
+    r.watch(true)
+    r.add([5.0, 6.0])
+    r.watch(true)
+    assert r.part(0, 3, mut out) == 2 && out == [5.0, 6.0]
+    r.watch(false)
+    r.add([7.0, 8.0])
+    r.watch(true)
+    assert r.part(0, 4, mut out) == 4 && out.is_empty()
+    r.anew(4)
+    r.add([9.0, 10.0])
+    assert r.part(0, 1, mut out) == 0 && out == [9.0, 10.0]
+}
+
 const T: str = "/tmp/bloodify-tests"
+
+test "the visualizer hears both channels in order across ring boundaries and after a seek" {
+    let r = Ring.new()
+    let xs = [i.to_f32() for i in 0u64..(RING * 4 + 18)]
+    let out: Vec<f32> = []
+    r.add(xs[0..RING * 2 - 6])
+    r.add(xs[RING * 2 - 6..])
+    assert r.part(0, r.end + 12, mut out) == RING + 9
+    assert out.len() == RING * 2
+    for i in 0..out.len() { assert out[i] == xs[RING * 2 + 18 + i] }
+    assert r.part(r.end, r.end + 1, mut out) == r.end && out.is_empty()
+    r.anew(7)
+    r.add(xs[0..6])
+    assert r.part(1, 99, mut out) == 1 && out == [2.0, 3.0, 4.0, 5.0]
+}
 
 /// A player without a device, on two short files: each sample of `ramp` songs tells where it stood.
 priv linear struct Bench { deck: Deck, ring: std.sync.Mutex<Ring>, errands: std.sync.Channel<ToLibrary>, told: std.sync.Channel<Told>, heard: Vec<f32>, now: Now }
@@ -71,6 +194,7 @@ test "one song goes into the next without a frame between them or lost" {
         let tales = b.tales()
         assert tales == [.Started { ticket: 1, ms: b.deck.took_ms }, .Followed(2)]
         assert b.now.ticket == 2
+        assert b.deck.piece.is_empty()
         // The last frame of the first song is followed by the first of the second.
         let seam: u64 = 0
         for i in 1..b.heard.len() / 2 { if right(b, i) == 200 && right(b, i - 1) == 100 { seam = i } }
@@ -161,6 +285,53 @@ test "a song made ready ahead waits without a sound, and plays from its place in
     }
 }
 
+test "a pending prime cannot hold a local song or take its place" {
+    provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
+        counting("prime.wav", 44_100, 0, 9)?
+        let b = bench()
+        b.say(.Volume(1.0))
+        let _ = b.deck.take(.Prime { uri: "spotify:track:old", ms: 146_000 }, b.ring, b.errands, b.told)
+        b.say(.Play { ticket: 7, uri: "file:$T/prime.wav", from_ms: 250, paused: false })
+        b.run(100)
+        assert b.now.playing && b.now.ticket == 7 && b.now.ms >= 250 && right(b, 1000) == 9
+        let _ = b.deck.take(.NotOpened { uri: "spotify:track:old", why: "old", passing: true }, b.ring, b.errands, b.told)
+        b.run(80)
+        assert b.now.playing && b.now.ticket == 7 && !b.tales().any({ m => m is .Failed { .. } })
+        b.end()
+    }
+}
+
+test "a failed first open reports it once and leaves the feeder asleep until a new choice" {
+    provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
+        let b = bench()
+        b.say(.Play { ticket: 7, uri: "miss", from_ms: 146000, paused: false })
+        let _ = b.deck.take(.NotOpened { uri: "miss", why: "offline", passing: true }, b.ring, b.errands, b.told)
+        b.run(10)
+        let tales = b.tales()
+        assert tales.len() == 1 && tales[0] is .Failed { ticket, .. } && ticket == 7
+        assert !b.now.playing && b.deck.nap() > 1_000_000_000
+        b.end()
+    }
+}
+
+test "a click promotes a pending open only once and leaves the following songs queued" {
+    provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
+        let b = bench()
+        let d = Desk { config: librespot.Config {} }
+        let _ = b.deck.take(.Warm("hover"), b.ring, b.errands, b.told)
+        let _ = b.deck.take(.Warm("clicked"), b.ring, b.errands, b.told)
+        d.receive(b.errands)
+        b.say(.Play { ticket: 3, uri: "clicked", from_ms: 0, paused: false })
+        b.say(.Ready { ticket: 4, uri: "next" })
+        d.receive(b.errands)
+        assert d.pick() is .Some(.Errand(.Open(u))) && u == "clicked"
+        assert d.pick() is .Some(.Errand(.Open(u))) && u == "hover"
+        assert d.pick() is .Some(.Errand(.Open(u))) && u == "next"
+        assert d.pick().is_none()
+        b.end()
+    }
+}
+
 test "whoever skips fast asks Spotify only for the song they stop at, and the one after it" {
     provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
         let b = bench()
@@ -224,5 +395,49 @@ test "a next song that comes when the one before is written to its end is not ta
         b.run(500)
         assert b.now.ticket == 2 && !b.deck.done
         b.end()
+    }
+}
+
+test "page breaks take player requests while leaving other work and shutdown to the main loop" {
+    let d = Desk { config: librespot.Config {} }
+    d.pending.push(.Ask(.Home("front")))
+    d.refresh_side()
+    d.refresh_side()
+    d.pending.push(.Errand(.Open("selected")))
+    assert d.at_break() is .Some(.Errand(.Open(u))) && u == "selected"
+    assert d.at_break().is_none() && d.pending.len() == 2
+    d.pending.push(.Quit)
+    assert d.at_break() is .Some(.Quit)
+    assert d.at_break() is .Some(.Quit)
+    assert d.pick() is .Some(.Quit)
+    assert d.pick() is .Some(.Ask(.Home(p))) && p == "front"
+    assert d.pick() is .Some(.Ask(.Side))
+    d.pending.push(.Ask(.Library))
+    d.refresh_side()
+    assert d.pending.len() == 1
+}
+
+test "the early session hint cannot start playback or choose a stale, local or blocked song" {
+    provide { std.sys.Host } {
+        let one = "spotify:track:0000000000000000000001"
+        let two = "spotify:track:0000000000000000000002"
+        let q = Saved { now: one.clone(), from: "album", at_ms: 300, context: [one.clone(), two.clone()], songs: [Song { uri: one.clone() }, Song { uri: two.clone() }] }
+        let p = Standing { uri: two.clone(), from: "album", place_in: 1, at_ms: 146_000 }
+        let a = LastChoice { saved: .Some(q.clone()), place: .Some(p.clone()) }
+        assert a.first() == two
+        let s = a.open(.None)
+        assert s.restored() == .Some((two.clone(), 146_000)) && s.playing == 0
+        for stale in [Standing { from: "other", ..p.clone() }, Standing { place_in: 3, ..p.clone() }] {
+            let b = LastChoice { saved: .Some(q.clone()), place: .Some(stale.clone()) }
+            assert b.first() == one
+            assert b.open(.None).restored() == .Some((one.clone(), 300))
+        }
+        assert LastChoice {}.first().is_empty()
+        let c = LastChoice { saved: .Some(Saved { solo: 3, ..q.clone() }) }
+        assert c.first().is_empty() && c.open(.None).restored().is_none()
+        let local = LastChoice { saved: .Some(Saved { now: "file:a", songs: [Song { uri: "file:a" }] }) }
+        assert local.first().is_empty()
+        let blocked = LastChoice { saved: .Some(Saved { now: one.clone(), songs: [Song { uri: one.clone(), blocked: "unavailable" }] }) }
+        assert blocked.first().is_empty()
     }
 }

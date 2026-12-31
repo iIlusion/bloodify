@@ -328,9 +328,10 @@ pub fn Soloist.wait_ms(s: Soloist) -> u64 {
 priv fn fetch_on(mut s: Soloist) needs { World } {
     let .Some(f) = std.mem.replace(mut s.fetch, .None) else { return }
     if f.h == 0 { return }
+    // Sample completion first so a final chunk arriving during take is never lost.
+    let going = librespot.Web.going(f.h)
     let status = librespot.Web.status(f.h)
     let _ = librespot.Web.take(f.h, mut f.packed, MOST_BYTES + 1 - f.packed.len())
-    let going = librespot.Web.going(f.h)
     let total = std.num.parse_u64(librespot.Web.header(f.h, "Content-Length")) ?? 0
     if going is .Running && f.packed.len() <= MOST_BYTES {
         if !f.quiet { become(mut s, .Fetching { done: f.packed.len(), total }) }

@@ -79,3 +79,17 @@ pub fn Canvas.close(mut c: Canvas) needs { visuals.metal.Mtl, visuals.d3d.Gpu, v
 
 /// Nobody looks any more, and the window has drawn itself without the visuals.
 pub fn Canvas.rest(_c: Canvas) needs { visuals.d3d.Gpu, visuals.linux.Gpu } { if std.os.target() is .Windows { visuals.d3d.Gpu.rest() } else if std.os.target() is .Linux { visuals.linux.Gpu.rest() } }
+
+/// An idle stage can return its scratch image without closing the graphics device.
+pub fn Canvas.idle(c: Canvas) needs { visuals.d3d.Gpu } {
+    if std.os.target() is .Windows && c.under() { c.direct[0].idle() }
+}
+
+/// A minimized DirectComposition layer no longer needs a live Direct3D device.
+pub fn Canvas.suspend(mut c: Canvas, keep: bool) needs { visuals.d3d.Gpu } {
+    if std.os.target() is .Windows && c.under() {
+        for s in move std.mem.replace(mut c.direct, []) { visuals.d3d.Stage.suspend(move s, keep) }
+        c.w = 0
+        c.h = 0
+    }
+}

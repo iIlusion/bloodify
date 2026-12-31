@@ -52,6 +52,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         draw_tip(mut v, s)
         keys(mut v, s)
     }
+    look.covers.drawn()
 }
 
 fn drop_ink(y: f32) -> ui.Color { mix(ink(BRIGHT), ink(0x8a0a1e), std.f32.clamp(y, 0.0, 1.0)) }
@@ -96,7 +97,7 @@ fn draw_welcome(mut v: ui.View<Msg>, look: Look, s: State) {
             v.text("p", "You'll need Spotify Premium", v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(15.0, REGULAR, .Center) }))
         }
         gap(mut v, "g2", 30.0)
-        if waiting { spinner(mut v, "s", 44.0, ink(BLOOD)) } else { pill(mut v, "in", "Sign in with Spotify", "", true, .SignIn) }
+        if waiting { spinner(mut v, s, "s", 44.0, ink(BLOOD)) } else { pill(mut v, "in", "Sign in with Spotify", "", true, .SignIn) }
         gap(mut v, "g3", 14.0)
         if !waiting { words_button(mut v, "guest", on_pc("Only play the songs on this Mac"), type_of(14.5, REGULAR, DIM), .Guest) }
     }

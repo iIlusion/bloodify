@@ -1,0 +1,501 @@
+namespace librespot
+
+// A request for the header returns a single useful fragment. Other ranges stay in flight.
+// No socket, account, local cache or wall-clock delay is involved.
+priv layer TestRanges: Web {
+    fn start(r: Request) -> u64 {
+        if r.url.starts_with("https://unit.invalid/") {
+            if r.url.contains("/color-lyrics/") { return 8 }
+            if r.url.contains("/extended-metadata/") { return 9 }
+            if r.url.contains("/profile/v?") { return 10 }
+            return 3
+        }
+        if r.headers[0].1.starts_with("bytes=0-") { 1 } else { 2 }
+    }
+    fn quiet() -> bool { true }
+    fn going(h: u64) -> Going { if h >= 3 { .Done } else { .Running } }
+    fn status(h: u64) -> u32 { if h == 11 || h == 12 { 429 } else if h >= 3 { 200 } else { 206 } }
+    fn header(h: u64, name: str) -> str {
+        if name == "Content-Range" { return "bytes 0-65535/1310720" }
+        if name == "Retry-After" { return if h == 12 { "30" } else { "1" } }
+        ""
+    }
+    fn take(h: u64, mut out: Vec<u8>, most: u64) -> u64 {
+        if h >= 13 && h <= 16 && out.is_empty() {
+            let part = proto.Writer.new()
+            let item = proto.Writer.new()
+            item.string(1, "two")
+            part.present_uint32(1, if h == 15 { 2 } else { 1 })
+            if h != 16 { part.message(3, item.view_of()) }
+            let list = proto.Writer.new()
+            list.present_bytes(1, if h == 14 { b"\x02" } else { b"\x01" })
+            list.present_uint32(2, 2)
+            list.message(5, part.view_of())
+            out.push_bytes(list.view_of())
+            return out.len()
+        }
+        if h == 4 && out.is_empty() {
+            out.push_bytes(b"{\"data\":{\"me\":{\"libraryV3\":{\"items\":[{\"item\":{\"_uri\":\"shelf\"}}],\"totalCount\":1}}}}")
+            return out.len()
+        }
+        if h == 5 && out.is_empty() {
+            out.push_bytes(saved_test_page([("spotify:track:test", 1, false)], ""))
+            return out.len()
+        }
+        if h == 6 && out.is_empty() {
+            let w = proto.Writer.new()
+            w.string(1, "revision")
+            out.push_bytes(w.view_of())
+            return out.len()
+        }
+        if h == 7 && out.is_empty() {
+            out.push_bytes(b"{\"data\":{\"home\":{\"homeChips\":[{\"id\":\"Music\",\"label\":{\"transformedLabel\":\"Songs\"}}]}}}")
+            return out.len()
+        }
+        if h == 8 && out.is_empty() {
+            out.push_bytes(b"{\"lyrics\":{\"syncType\":\"LINE_SYNCED\",\"lines\":[]}}")
+            return out.len()
+        }
+        if h == 10 && out.is_empty() {
+            out.push_bytes(b"{\"name\":\"Vale\"}")
+            return out.len()
+        }
+        if h == 3 && out.is_empty() {
+            out.push_bytes(b"{\"name\":\"River\"}")
+            return out.len()
+        }
+        if h != 1 || most != FIRST_LOAD { return 0 }
+        let packet: Vec<u8> = Vec.filled(OWN_HEADER, 0)
+        std.slice.copy_bytes(mut packet[0..4], b"OggS")
+        packet.push_bytes(b"OggS")
+        let c = AudioCipher.new([0; 16])
+        c.apply(0, mut packet)
+        out.push_bytes(packet)
+        packet.len()
+    }
+    fn wait(_h: u64, _ms: u32) { assert false }
+    fn why(_h: u64) -> str { "" }
+    fn drop(_h: u64) {}
+    fn talk(_url: str) -> u64 { 0 }
+    fn say(_h: u64, _message: str) {}
+    fn hear(_h: u64) -> Option<Vec<u8>> fails { Error } { .None }
+    fn silence(_h: u64, _ask: bool) -> u64 { 0 }
+    fn hang_up(_h: u64) {}
+    fn os_version() -> str { "" }
+}
+
+priv fn small_stream() -> Song fails { Error } {
+    Song {
+        track: Track { uri: Uri.parse("spotify:track:0000000000000000000001")?, ms: 60_000 },
+        kbits: 160, gain: Gain { track_db: 0.0, track_peak: 1.0, album_db: 0.0, album_peak: 1.0 },
+        file: [0; 20], cipher: AudioCipher.new([0; 16]), addresses: ["https://stream.invalid"],
+        size: 0, pieces: [], tidy_at: 0, have: [], loads: [], skip: 0, at: 0, ahead: READ_AHEAD,
+        failures: 0, calm_until: 0, broken: .None, disk: 0, marks: [], begun: false, fill: .None,
+        fill_bytes: [], fill_next: 0, fill_failures: 0,
+    }
+}
+
+test "one fragment starts playback and the second range goes to the requested position" {
+    provide { std.sys.Host, TestRanges, Disk.None, Journal.Quiet } {
+        let g = small_stream()?
+        song_begin(mut g)?
+        assert g.position() == 0 && g.buffered() == 4 && g.loads.len() == 1
+        let at = PIECE * 10 + 45
+        g.seek(0, at)
+        song_ask(mut g)?
+        assert g.loads.len() == 2 && g.loads[1].from == at + OWN_HEADER
+        g.seek(at)
+        assert g.loads.len() == 1 && g.loads[0].from == at + OWN_HEADER
+        assert g.position() == at && g.after_head == 0
+        g.close()
+    }
+}
+
+test "a completed request can be retired without losing the next one" {
+    provide { std.sys.Host, TestRanges, Disk.None, Journal.Quiet } {
+        let g = small_stream()?
+        song_begin(mut g)?
+        g.loads[0].got = g.loads[0].to
+        g.loads.push(Load { h: 2, from: PIECE, to: 2 * PIECE, got: 12 })
+        song_take_in(mut g)?
+        assert g.loads.len() == 1 && g.loads[0].h == 2 && g.loads[0].got == 12
+        g.close()
+    }
+}
+
+test "keep the prefetch's range until a seek actually needs it" {
+    provide { std.sys.Host, TestRanges, Disk.None, Journal.Quiet } {
+        let g = small_stream()?
+        disk_new(mut g, 20 * PIECE)
+        g.have.push(Span { from: 0, to: 3 * PIECE + 17 })
+        g.fill = .Some(Load { h: 2, from: 4 * PIECE, to: 8 * PIECE, got: 0 })
+        song_ask(mut g)?
+        assert g.loads.len() == 1 && g.loads[0].from == 3 * PIECE + 17 && g.loads[0].to == 4 * PIECE
+        g.seek(4 * PIECE)
+        song_ask(mut g)?
+        assert g.loads.len() == 1 && g.loads[0].from == 4 * PIECE && g.loads[0].to == 8 * PIECE
+        g.close()
+    }
+}
+
+priv layer PendingWrites: Disk {
+    fn open(_name: str, _afresh: bool) -> u64 { 0 }
+    fn length(_h: u64) -> u64 { 0 }
+    fn get(_h: u64, _at: u64, mut _out: [u8]) -> bool { false }
+    fn prepare(_h: u64, _at: u64, _n: u64) -> bool { true }
+    fn put(_h: u64, _at: u64, _data: [u8], _mark_at: u64, _mark: [u8]) -> bool { false }
+    fn state(_h: u64) -> DiskState { .Busy }
+    fn close(_h: u64) {}
+    fn note(_name: str) -> Vec<u8> { [] }
+    fn put_note(_name: str, _data: [u8]) {}
+    fn size() -> u64 { 0 }
+    fn clear() {}
+}
+
+test "slow disk writes delay background fetches but never the reader" {
+    provide { std.sys.Host, TestRanges, PendingWrites, Journal.Quiet } {
+        let g = small_stream()?
+        disk_new(mut g, 20 * PIECE)
+        g.disk = 1
+        assert song_fill(mut g) > 0 && g.fill is .None && g.loads.is_empty()
+        song_ask(mut g)?
+        assert g.loads.len() == 1 && g.loads[0].from == 0 && g.loads[0].to == LOAD_MOST
+        g.close()
+    }
+}
+
+priv layer TestVault: Vault {
+    fn load() -> Option<Vec<u8>> fails { Error } { .None }
+    fn save(_secret: [u8]) fails { Error } { assert false }
+    fn erase() fails { Error } { assert false }
+}
+
+test "the profile already requested returns its name without a second GET" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        let p = Profile { query: name_query("me"), h: 3 }
+        assert !p.runs()
+        assert s.profile_name(p)? == "River"
+    }
+}
+
+test "a paused restore reads just what the player needs and resumes normal prefetch on Play" {
+    provide { std.sys.Host, TestRanges, Disk.None, Journal.Quiet } {
+        let g = small_stream()?
+        song_begin(mut g)?
+        g.seek(0, 12 * PIECE + 44)
+        song_ask(mut g, true)?
+        assert g.loads.len() == 2 && g.loads[1].from == 12 * PIECE + 44 + OWN_HEADER
+        assert g.loads[1].to - g.loads[1].from <= 2 * PIECE
+        g.seek(12 * PIECE + 44)
+        g.loads = []
+        g.have = [Span { from: g.at, to: g.at + 2 * PIECE }]
+        song_ask(mut g, true)?
+        assert g.loads.is_empty() && g.tend(true) == 0
+        song_ask(mut g)?
+        assert !g.loads.is_empty() && g.loads[0].from == g.at + 2 * PIECE
+        g.close()
+    }
+}
+
+test "a partially read piece asks only for its first missing bytes" {
+    provide { std.sys.Host, TestRanges, Disk.None, Journal.Quiet } {
+        let g = small_stream()?
+        disk_new(mut g, PIECE * 10 + 31)
+        let b: Vec<u8> = Vec.filled(PIECE, 2)
+        keep_bytes(mut g, 512, b[512..PIECE])
+        keep_bytes(mut g, 2 * PIECE, b[0..80])
+        keep_bytes(mut g, 2 * PIECE + 135, b[135..PIECE])
+        keep_bytes(mut g, 10 * PIECE, b[0..19])
+        assert fill_range(g, 0) == (0, 512)
+        assert fill_range(g, 1) == (PIECE, 2 * PIECE)
+        assert fill_range(g, 2) == (2 * PIECE + 80, 2 * PIECE + 135)
+        assert fill_range(g, 6) == (6 * PIECE, 10 * PIECE)
+        assert fill_range(g, 10) == (10 * PIECE + 19, g.size)
+        keep_bytes(mut g, 0, b[0..512])
+        assert ready_from(g, 0) == PIECE
+        g.close()
+    }
+}
+
+test "a seek into cached audio lets the only outstanding header finish" {
+    provide { std.sys.Host, TestRanges, Disk.None, Journal.Quiet } {
+        let g = small_stream()?
+        song_begin(mut g)?
+        g.cached = g.size - PIECE
+        g.seek(7 * PIECE)
+        assert g.loads.len() == 1 && g.loads[0].from == 0
+        g.close()
+    }
+}
+
+test "merged and trimmed stream ranges represent exactly the bytes present" {
+    let spans: Vec<Span> = []
+    let mask: [bool; 193] = [false; 193]
+    let k: u64 = 113
+    for i in 0u64..560 {
+        k = (k * 109 + 31) % 32749
+        let a = k % 190
+        let b = std.num.min(193, a + 1 + (k / 191) % 43)
+        let add = i % 5 != 1 && i % 5 != 2
+        if add { note_span(mut spans, a, b) } else { forget_span(mut spans, a, b) }
+        for j in a..b { mask[j] = add }
+        for j in 1..spans.len() { assert spans[j - 1].to < spans[j].from }
+        for j in 0u64..193 { assert spans.any({ s => s.from <= j && j < s.to }) == mask[j] }
+    }
+}
+
+test "pinned entries come first across pages, and a pin query stops on the first unpinned item" {
+    let a = std.json.Value.parse_bytes(b"{\"data\":{\"me\":{\"libraryV3\":{\"totalCount\":52,\"items\":[{\"pinned\":true,\"item\":{\"_uri\":\"a\"}},{\"item\":{\"data\":{\"uri\":\"b\"}}},{\"item\":{}}]}}}}")?
+    let b = std.json.Value.parse_bytes(b"{\"data\":{\"me\":{\"libraryV3\":{\"totalCount\":52,\"items\":[{\"item\":{\"_uri\":\"c\"}},{\"pinned\":true,\"item\":{\"_uri\":\"d\"}}]}}}}")?
+    let p = EntryPages.new()
+    assert p.read_page(a, false)?
+    assert !p.read_page(b, false)?
+    let items = EntryPages.finish(move p)
+    assert [e.uri.clone() for e in items] == ["a", "d", "b", "c"]
+    let pins = EntryPages.new()
+    assert !pins.read_page(a, true)?
+    let some = EntryPages.finish(move pins)
+    assert some.len() == 1 && some[0].uri == "a"
+    let bad = EntryPages.new()
+    assert (try bad.read_page(.Null, false)) is .Err(.Garbled { .. })
+}
+
+priv fn saved_test_page(rows: Vec<(str, u64, bool)>, next: str) -> Vec<u8> {
+    let w = proto.Writer.new()
+    for r in rows {
+        let one = proto.Writer.new()
+        one.string(1, r.0)
+        one.int64(2, r.1.to_i64())
+        if r.2 { one.int32(3, 1) }
+        w.message(1, one.view_of())
+    }
+    if !next.is_empty() { w.string(2, next) }
+    w.finish()
+}
+
+test "liked songs retain dates and ordering, skipping albums, removed songs and repeated cursors" {
+    let first = saved_test_page([("spotify:track:a", 10, false), ("spotify:album:b", 5, false)], "next")
+    let second = saved_test_page([("spotify:track:c", 11, false), ("spotify:track:d", 12, true)], "next")
+    let p = SavedPages.new(.Track)
+    assert p.client_page(first)?
+    assert !p.client_page(second)?
+    let rows = SavedPages.finish(move p)
+    assert rows.len() == 2 && rows[0].uri == "spotify:track:c" && rows[0].added_ms == 11_000
+    assert rows[1].uri == "spotify:track:a" && rows[1].added_ms == 10_000
+    let q = SavedPages.new(.Album)
+    assert q.client_page(first)?
+    assert !q.client_page([])?
+    let albums = SavedPages.finish(move q)
+    assert albums.len() == 1 && albums[0].uri == "spotify:album:b"
+}
+
+test "saved Web pages keep their order and stop on a missing or repeated cursor" {
+    let p = SavedPages { kind: .Track, web: true }
+    assert p.web_items(std.json.Value.parse_bytes(b"{\"items\":[{\"track\":{\"uri\":\"one\"},\"added_at\":\"2024-01-01T00:00:00Z\"}],\"total\":51}")?)
+    assert !p.web_items(std.json.Value.parse_bytes(b"{\"items\":[{\"track\":{\"uri\":\"two\"}}],\"total\":51}")?)
+    let rows = SavedPages.finish(move p)
+    assert rows.len() == 2 && rows[0].uri == "one" && rows[1].uri == "two" && rows[0].added_ms == 1_704_067_200_000
+    let q = SavedPages { kind: .Artist, web: true }
+    let a = std.json.Value.parse_bytes(b"{\"artists\":{\"items\":[{\"uri\":\"artist\"}],\"cursors\":{\"after\":\"a\"}}}")?
+    assert q.web_items(a)
+    assert !q.web_items(a)
+    assert !q.web_items(.Null)
+}
+
+test "library replies prepared during playback are consumed once, with no second request" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        let lib = s.library(Reading { h: 6 })?
+        assert lib.lists.is_empty()
+        let pages = EntryPages.new()
+        let q = Reading { h: 4 }
+        assert !q.runs()
+        assert !s.entries_more(mut pages, lib, move q)?
+        let out = EntryPages.finish(move pages)
+        assert out.len() == 1 && out[0].uri == "shelf"
+        let songs = SavedPages.new(.Track)
+        assert !s.saved_more(mut songs, Reading { h: 5 })?
+        let rows = SavedPages.finish(move songs)
+        assert rows.len() == 1 && rows[0].uri == "spotify:track:test"
+        let uri = Uri.parse("spotify:playlist:0000000000000000000001")?
+        let list = s.playlist(uri, 0, 100, Reading { h: 6 })?
+        assert !list.revision.is_empty()
+        list.total = 1
+        list.rows.push(Row { uri: "one" })
+        let all = s.whole_playlist(uri, .Some(move list))?
+        assert all.rows.len() == 1 && all.rows[0].uri == "one"
+    }
+}
+
+test "a startup catalogue record is consumed once and judged for the current account" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        let a = Uri.parse("spotify:track:0000000000000000000001")?
+        let b = Uri.parse("spotify:track:0000000000000000000002")?
+        let file = proto.Writer.new()
+        file.present_bytes(1, b"01234567890123456789")
+        file.present_uint32(2, 2)
+        let track = proto.Writer.new()
+        track.string(2, "Example")
+        track.present_bool(9, true)
+        track.message(12, file.view_of())
+        let data = Facts { country: "BR", catalogue: "premium", hides_explicit: false, own: track.finish() }
+        let day = now_ms() / 86_400_000
+        s.first_facts = .Some((a, day, .Some(data.clone())))
+        assert facts_of(mut s, a, .High, true) is .Some(o) && o.track.name == "Example"
+        s.account.country = "BR"
+        s.told_plan = true
+        s.account.hides_explicit = true
+        assert facts_of(mut s, a, .High).is_none() && s.first_facts.is_none()
+        s.account.hides_explicit = false
+        s.first_facts = .Some((a, day, .Some(data.clone())))
+        assert facts_of(mut s, a, .Normal) is .Some(z) && z.quality == .Normal
+        assert facts_of(mut s, a, .High).is_none()
+        s.first_facts = .Some((a, day, .Some(data.clone())))
+        assert facts_of(mut s, b, .High).is_none()
+        s.first_facts = .Some((a, day - 1, .Some(move data)))
+        assert facts_of(mut s, a, .High).is_none()
+    }
+}
+
+test "the home, words and metadata pages keep their place while a song is opening" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        s.servers.push("unit.invalid")
+        s.client_token = .Some(Token { text: std.Redacted.new("test"), until: std.u64.MAX })
+        s.access_token = .Some(Token { text: std.Redacted.new("test"), until: std.u64.MAX })
+        let home = s.home_page("", Reading { h: 7, variables: "{}" })?
+        assert home.parts == [("Music", "Songs")]
+        let t = Uri.parse("spotify:track:0000000000000000000001")?
+        let words = s.lyrics_ahead(t)
+        assert !words.runs() && words.h == 8
+        assert s.lyrics(t, move words)? is .Some(l) && l.timed && l.lines.is_empty()
+        let users: Vec<str> = ["u", "v", "u", "w", "x", "y", "z", "other"]
+        let profiles = s.people_ahead(users)
+        assert !profiles.runs() && profiles.handles.len() == 6 && profiles.queries.len() == 7
+        assert s.people(users, move profiles)? == ["River", "Vale", "River", "River", "River", "River", "River", "River"]
+        let tracks: Vec<Uri> = [Uri { kind: .Track, id: Id { hi: 0, lo: i } } for i in 0u64..201]
+        let groups = s.records_ahead(tracks)
+        assert groups.handles.len() == 2 && !groups.runs()
+        let result = s.tracks(tracks, move groups)?
+        assert result.len() == 201 && result[0].is_none() && result[200].is_none()
+        let both = Reading { handles: [3, 2] }
+        assert both.runs()
+        both.drop()
+    }
+}
+
+test "retrying a page accounts for time already spent waiting, including during playback" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        let a = Reading { h: 11 }
+        let before = std.sys.Clock.now()
+        let t = s.page_retry(mut a)
+        assert t >= before + SECOND && t <= std.sys.Clock.now() + SECOND
+        assert s.page_retry(mut a) == t && s.graph_calm == t
+        let b = Reading { h: 12 }
+        assert s.page_retry(mut b) == 0 && b.retry_at == 0
+        let c = Reading { h: 3 }
+        assert s.page_retry(mut c) == 0 && c.retry_at == 0
+        a.drop()
+        b.drop()
+        c.drop()
+    }
+}
+
+test "rows from the same playlist revision join once in bounded batches" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        let uri = Uri.parse("spotify:playlist:0000000000000000000001")?
+        let head = Playlist { uri, total: 2, revision: [1], rows: [Row { uri: "one" }] }
+        let many = head.clone()
+        many.total = 18_501
+        let six = batch_for(many)
+        assert six.len() == 6 && six[5].path.ends_with("from=5001&length=1000")
+        let old = head.clone()
+        old.revision = []
+        assert PlaylistPages.new(uri, .Some(move old)).head.is_none()
+        let page = PlaylistPages.new(uri, .Some(head.clone()))
+        let first = Reading { queries: batch_for(head), handles: [13] }
+        let got = s.rows_more(mut page, move first)?
+        assert got is .Some(p) && p.rows.len() == 2 && p.rows[0].uri == "one" && p.rows[1].uri == "two"
+        for bad in [14u64, 15, 16] {
+            let retry = PlaylistPages.new(uri, .Some(head.clone()))
+            let other = Reading { queries: batch_for(head), handles: [bad] }
+            assert s.rows_more(mut retry, move other)?.is_none()
+            assert retry.changes == 1 && retry.head.is_none()
+        }
+        let final_try = PlaylistPages { uri, head: .Some(head.clone()), changes: 3 }
+        let lost = Reading { queries: batch_for(head), handles: [14] }
+        let err: Result<Option<Playlist>, Error> = try s.rows_more(mut final_try, move lost)
+        assert err is .Err(e) && e is .Changed { .. }
+    }
+}
+
+priv fn sample_covers(id: u8, episode: bool) -> Vec<u8> {
+    let images = proto.Writer.new()
+    for w in [640u32, 64, 300] {
+        let picture = proto.Writer.new()
+        picture.present_bytes(1, [id, (w % 256).to_u8()])
+        picture.present_uint32(3, w * 2)
+        images.message(1, picture.view_of())
+    }
+    let entry = proto.Writer.new()
+    entry.string(2, "Example")
+    if episode { entry.message(68, images.view_of()) } else {
+        let album = proto.Writer.new()
+        album.message(17, images.view_of())
+        entry.message(3, album.view_of())
+    }
+    entry.finish()
+}
+
+test "a mosaic uses the same ordered distinct covers as complete tracks and episodes" {
+    let m = Market { country: "BR", catalogue: "premium", now_ms: 0, hides_explicit: false }
+    let a = Uri.parse("spotify:track:0000000000000000000001")?
+    let b = Uri.parse("spotify:episode:0000000000000000000002")?
+    let c = Uri.parse("spotify:track:0000000000000000000003")?
+    let d = Uri.parse("spotify:track:0000000000000000000004")?
+    let e = Uri.parse("spotify:track:0000000000000000000005")?
+    let missing = Uri.parse("spotify:track:0000000000000000000006")?
+    let found: Map<Uri, Vec<u8>> = Map.new()
+    let id: u8 = 1
+    for u in [a, b, c, d, e] {
+        let raw = sample_covers(id, u.kind is .Episode)
+        let t = read_facts(u, raw, m)?
+        let url = cover_from(u, raw)?
+        assert url == middle_cover(t.covers) && url.ends_with("2c")
+        found.insert(u, move raw)
+        id += 1
+    }
+    let picked = mosaic_of([b, b, c, missing, a, d, e], found)?
+    assert picked.len() == 4 && picked[0].ends_with("022c") && picked[1].ends_with("032c")
+    assert picked[2].ends_with("012c") && picked[3].ends_with("042c")
+    assert cover_from(a, b"")? == ""
+}
+
+test "a one-album mosaic survives a second visit but expires when its playlist changes" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        let a = Uri.parse("spotify:playlist:0000000000000000000001")?
+        let l = Shelf { uri: a, length: 55, revision: [1] }
+        s.mosaics.insert(a, ([1], ["one"]))
+        assert s.album_covers([l.clone()])?[0][0] == "one"
+        l.revision = [2]
+        assert s.cover_batch([l.clone()], 12).open.len() == 1
+        let b = CoverBatch { depth: 12, open: [l.clone()], firsts: [[]] }
+        s.keep_covers(b, Reading {})?
+        assert s.cover_batch([l.clone()], 100).open.len() == 1
+        s.mosaics.insert(a, ([], ["one"]))
+        l.revision = []
+        assert s.cover_batch([l.clone()], 100).open.len() == 1
+    }
+}

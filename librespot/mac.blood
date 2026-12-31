@@ -10,6 +10,7 @@ pub shareable extern service MacCalls {
     priv fn http_status(h: u64) -> i32 = "bm_http_status"
     priv fn http_header(h: u64, name: [u8], mut out: [u8]) -> u64 = "bm_http_header"
     priv fn http_why(h: u64, mut out: [u8]) -> u64 = "bm_http_why"
+    priv fn http_ready(h: u64) -> u64 = "bm_http_ready"
     priv fn http_take(h: u64, mut out: [u8]) -> u64 = "bm_http_take"
     priv fn http_wait(h: u64, ms: u32) = "bm_http_wait"
     priv fn http_drop(h: u64) = "bm_http_drop"
@@ -24,6 +25,7 @@ pub shareable extern service MacCalls {
     priv fn key_delete(service: [u8], account: [u8], quiet: i32) -> i32 = "bm_key_delete"
     priv fn disk_open(folder: [u8], name: [u8], most: u64, afresh: i32) -> u64 = "bm_disk_open"
     priv fn disk_length(h: u64) -> u64 = "bm_disk_length"
+    priv fn disk_prepare(h: u64, at: u64, n: u64) -> i32 = "bm_disk_prepare"
     priv fn disk_get(h: u64, at: u64, mut out: [u8]) -> i32 = "bm_disk_get"
     priv fn disk_put(h: u64, at: u64, data: [u8], mark_at: u64, mark: [u8]) -> i32 = "bm_disk_put"
     priv fn disk_state(h: u64) -> i32 = "bm_disk_state"
@@ -100,6 +102,17 @@ pub layer Web.Mac: Web needs { MacCalls } {
         std.text.from_utf8_lossy(b[0..n])
     }
     fn take(h: u64, mut out: Vec<u8>, most: u64) -> u64 {
+        if std.os.target() is .Windows {
+            // Reserve just the bytes that have arrived. In particular, an empty
+            // poll does not allocate or clear a temporary packet.
+            let n = std.num.min(MacCalls.http_ready(h), most)
+            if n == 0 { return 0 }
+            let from = out.len()
+            out.resize_u8(from + n, 0)
+            let got = MacCalls.http_take(h, mut out[from..from + n])
+            if got < n { out.truncate(from + got) }
+            return got
+        }
         let b: [u8; 16384] = [0; 16384]
         let all: u64 = 0
         while all < most {
@@ -165,6 +178,9 @@ pub shareable service Disk {
     fn open(name: str, afresh: bool) -> u64;
     /// Its length in bytes.
     fn length(h: u64) -> u64;
+    /// A reader with audio in hand can ask for a piece early. False defers
+    /// the speculative read, never a get needed right now.
+    fn prepare(h: u64, at: u64, n: u64) -> bool;
     /// Fills `out` from byte `at` on; false when not all of it is there.
     fn get(h: u64, at: u64, mut out: [u8]) -> bool;
     /// Has `data` written, and after that `mark`. False when nothing more is taken just now.
@@ -193,6 +209,9 @@ pub enum DiskState {
 pub layer Disk.Mac(move folder: str, most: u64): Disk needs { MacCalls } {
     fn open(name: str, afresh: bool) -> u64 { MacCalls.disk_open(folder, name, most, if afresh { 1 } else { 0 }) }
     fn length(h: u64) -> u64 { MacCalls.disk_length(h) }
+    fn prepare(h: u64, at: u64, n: u64) -> bool {
+        !(std.os.target() is .Windows) || MacCalls.disk_prepare(h, at, n) == 1
+    }
     fn get(h: u64, at: u64, mut out: [u8]) -> bool { MacCalls.disk_get(h, at, mut out) == 1 }
     fn put(h: u64, at: u64, data: [u8], mark_at: u64, mark: [u8]) -> bool { MacCalls.disk_put(h, at, data, mark_at, mark) == 1 }
     fn state(h: u64) -> DiskState { match MacCalls.disk_state(h) { 0 => .Ready, 1 => .Busy, _ => .Shut } }
@@ -213,6 +232,7 @@ pub layer Disk.None: Disk {
     fn open(_name: str, _afresh: bool) -> u64 { 0 }
     fn length(_h: u64) -> u64 { 0 }
     fn get(_h: u64, _at: u64, mut _out: [u8]) -> bool { false }
+    fn prepare(_h: u64, _at: u64, _n: u64) -> bool { true }
     fn put(_h: u64, _at: u64, _data: [u8], _mark_at: u64, _mark: [u8]) -> bool { false }
     fn state(_h: u64) -> DiskState { .Shut }
     fn close(_h: u64) {}

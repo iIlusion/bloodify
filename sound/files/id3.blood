@@ -16,7 +16,7 @@ priv fn read_id3(mut r: Reader, fd: std.os.Fd, start: u64, mut t: Tags) needs { 
     if (flags & 0x80) != 0 && version < 4 {
         // The whole tag has a zero after each 0xFF. Take them out, then read it as a file of its own.
         if !fetch(mut r, fd, start + 10, size)? { return }
-        let whole = Reader { size, bytes: without_stuffing(got(r, start + 10, size)), all: r.all }
+        let whole = Reader { size, bytes: without_stuffing(got(r, start + 10, size)), cover: r.cover, words: r.words, art_only: r.art_only }
         whole.size = whole.bytes.len()
         read_frames(mut whole, fd, 0, whole.size, version, (flags & 0x40) != 0, mut t)?
         return
@@ -70,21 +70,23 @@ priv fn read_frames(mut r: Reader, fd: std.os.Fd, from: u64, end: u64, version: 
         if sealed || size < 2 { continue }
         let cover = name == "APIC" || name == "PIC"
         let words = name == "USLT" || name == "ULT" || name == "SYLT" || name == "SLT"
-        if cover && !r.all {
+        if r.art_only && !cover { continue }
+        if cover && !r.cover {
             t.has_cover = true
             continue
         }
-        if !(name.starts_with("T") || cover || (words && r.all)) || !fetch(mut r, fd, body, size)? { continue }
+        if name == "TXXX" && !r.words { continue }
+        if !(name.starts_with("T") || cover || (words && r.words)) || !fetch(mut r, fd, body, size)? { continue }
         if version == 4 && (flags & 3) != 0 && size > 4 {
             let data = if (flags & 1) != 0 { got(r, body, size)[4..] } else { got(r, body, size) }
             if (flags & 2) != 0 {
                 let clean = without_stuffing(data)
-                read_frame(name, clean, r.all, mut t)
+                read_frame(name, clean, mut t)
             } else {
-                read_frame(name, data, r.all, mut t)
+                read_frame(name, data, mut t)
             }
         } else {
-            read_frame(name, got(r, body, size), r.all, mut t)
+            read_frame(name, got(r, body, size), mut t)
         }
     }
 }
@@ -97,13 +99,13 @@ priv fn frame_follows(mut r: Reader, fd: std.os.Fd, at: u64, end: u64) -> bool n
     be32(b, 0) == 0 || is_frame_name(b)
 }
 
-priv fn read_frame(name: str, b: [u8], all: bool, mut t: Tags) {
+priv fn read_frame(name: str, b: [u8], mut t: Tags) {
     if b.len() < 2 { return }
     let coding = b[0]
     if name == "TXXX" {
         // A name of the writer's own, then the text. ffmpeg puts lyrics here, under the name of the frame they belong in.
         let from = 1 + text_end(coding, b[1..])
-        if all && from < b.len() && id3_text(coding, b[1..from]) == "USLT" { set_text(mut t.lyrics, id3_text(coding, b[from..])) }
+        if from < b.len() && id3_text(coding, b[1..from]) == "USLT" { set_text(mut t.lyrics, id3_text(coding, b[from..])) }
     } else if name.starts_with("T") {
         let text = id3_text(coding, b[1..])
         match name {
@@ -128,11 +130,11 @@ priv fn read_frame(name: str, b: [u8], all: bool, mut t: Tags) {
         if mime_end + 1 >= b.len() { return }
         let from = mime_end + 1 + text_end(coding, b[mime_end + 1..])
         if from >= b.len() { return }
-        set_cover(mut t, all, b[mime_end] == 3, latin(b[1..mime_end - 1]), b[from..])
+        set_cover(mut t, b[mime_end] == 3, latin(b[1..mime_end - 1]), b[from..])
     } else if name == "PIC" && b.len() > 6 {
         let from = 5 + text_end(coding, b[5..])
         if from >= b.len() { return }
-        set_cover(mut t, all, b[4] == 3, "image/${latin(b[1..4])}", b[from..])
+        set_cover(mut t, b[4] == 3, "image/${latin(b[1..4])}", b[from..])
     }
 }
 
@@ -241,8 +243,10 @@ priv const HZ_1: [u64; 3] = [44100, 48000, 32000]
 /// The length of an MP3, and its old tag at the end if it had none in front.
 priv fn read_mpeg(mut r: Reader, fd: std.os.Fd, start: u64, mut t: Tags) needs { std.sys.Fs } fails { std.sys.IoError } {
     let end = r.size
-    if r.size > 128 && fetch(mut r, fd, r.size - 128, 128)? {
-        let b = got(r, r.size - 128, 128)
+    // ID3v1 lives at the other end. Keep the first MPEG frame in the read window.
+    let tail = std.bytes.Bytes.with_capacity(128)
+    if r.size > 128 && std.sys.Fs.read_at(fd, r.size - 128, 128, mut tail)? == 128 {
+        let b = tail.view_range(0, 128)
         if b[0..3] == b"TAG" {
             end -= 128
             set_text(mut t.title, latin(b[3..33]))

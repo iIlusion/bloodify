@@ -202,7 +202,7 @@ fn draw_jam(mut v: ui.View<Msg>, look: Look, s: State) {
                 v.on_key(.Escape, ui.Mods {}, .Close)
             }
             v.row("deeds", ui.Box { h: .Fill, gap: 10.0, align: .End, justify: .End }) { v =>
-                if j.busy { spinner(mut v, "s", 24.0, ink(BLOOD)) }
+                if j.busy { spinner(mut v, s, "s", 24.0, ink(BLOOD)) }
                 pill(mut v, "no", "Close", "", false, .Close)
                 if !s.solo.done { pill(mut v, "yes", "Set it up", "", true, .SoloOpen) } else if j.now is .Some(x) {
                     pill(mut v, "out", if x.mine { "End for all" } else { "Leave" }, "", false, .JamLeave)

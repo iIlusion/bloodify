@@ -52,10 +52,12 @@ for ($i = 1; $i -le [BitConverter]::ToUInt16($ico, 4); $i++) {
 $good = $good -and [Win.Res]::UpdateResource($h, 14, 1, 0, $list, $list.Length)
 if (-not ([Win.Res]::EndUpdateResource($h, -not $good) -and $good)) { throw 'The icon does not get into the program.' }
 
-Copy-Item app\bloodify\fonts\*.ttf, app\bloodify\fonts\*.txt "$new\fonts"
+# The four DirectWrite weights share one file. The title uses Instrument Serif.
+Copy-Item app\bloodify\fonts\geist-variable.ttf, app\bloodify\fonts\serif-title.ttf, app\bloodify\fonts\*.txt "$new\fonts"
 $utf8 = New-Object Text.UTF8Encoding $false
+# Keep the complete OFL licences next to the fonts, once.
 $all = [IO.File]::ReadAllText("$PWD\NOTICE")
-foreach ($f in @('LICENSE', 'librespot\NOTICE', 'vorbis\NOTICE', 'app\bloodify\NOTICE') + (Get-ChildItem app\bloodify\fonts\*-OFL.txt, licenses\* | Resolve-Path -Relative)) {
+foreach ($f in @('LICENSE', 'librespot\NOTICE', 'vorbis\NOTICE', 'app\bloodify\NOTICE') + (Get-ChildItem licenses\* | Resolve-Path -Relative)) {
     $all += "`n`n======== $f ========`n`n" + [IO.File]::ReadAllText((Resolve-Path $f).Path)
 }
 # dr_flac and dr_mp3 carry theirs at their end.

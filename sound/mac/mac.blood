@@ -11,6 +11,10 @@ pub shareable extern service Mac {
     priv fn speaker_new(room: u64) -> u64 = "sm_speaker_new"
     /// Windows only.
     priv fn speaker_raw(s: u64) = "sm_speaker_raw"
+    priv fn speaker_prepare(s: u64) = "sm_speaker_prepare"
+    /// Windows only. Pair on the same thread, once per stretch of playback.
+    pub fn feeder_begin() -> u64 = "sm_feeder_begin"
+    pub fn feeder_end(task: u64) = "sm_feeder_end"
     priv fn speaker_connect(s: u64) -> i32 = "sm_speaker_connect"
     priv fn speaker_free(s: u64) = "sm_speaker_free"
     priv fn speaker_write(s: u64, samples: [f32]) -> u64 = "sm_speaker_write"

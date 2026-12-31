@@ -61,6 +61,22 @@ test "a click chooses, two play, a wheel scrolls, a right click opens the menu" 
     assert r.s.cursor == .Some(3)
 }
 
+test "a song partly under the pinned titles still gets the click while scrolling" {
+    let look = a_look()
+    defer look.close()
+    let r = rig(look)
+    r.s.place = .List("spotify:playlist:p2")
+    let to = r.s.page().top_of_row(29) - TOP_H - NAME_H - HEAD + 8.0
+    on(mut r.s, .Scroll(to), mut ui.Cmds.new<Msg>())
+    let y = y_of(r.s, 29)
+    assert r.s.rolling && y > r.s.over_h() && y - 20.0 < r.s.over_h()
+    r.w.invalidate()
+    r.turn(look, .Move { x: 600.0, y })
+    r.turn(look, .Down { x: 600.0, y })
+    r.turn(look, .Up { x: 600.0, y })
+    assert r.s.sel.len() == 1 && r.s.sel.contains("m2-29")
+}
+
 test "the bar beside the page is pulled, and a press beside it brings it there" {
     let look = a_look()
     defer look.close()
@@ -316,6 +332,305 @@ test "the edges are dragged, and the sidebar folds up when it is pulled in" {
     assert r.s.side_w() == SIDE_SMALL
 }
 
+test "a thumbnail keeps a matching square and takes the centre of wide and tall covers" {
+    let want = Want { side: 3, url: "file:cover" }
+    for (w, h) in [(3u32, 3u32), (6, 3), (3, 5)] {
+        let pixels: Vec<u8> = []
+        let middle: Vec<u8> = []
+        for y in 0..h {
+            for x in 0..w {
+                let p: [u8; 4] = [x.to_u8(), y.to_u8(), (w * y + x).to_u8(), 255]
+                for v in p { pixels.push(v) }
+                let a = (w - 3) / 2
+                let b = (h - 3) / 2
+                if x >= a && x < a + 3 && y >= b && y < b + 3 {
+                    for v in p { middle.push(v) }
+                }
+            }
+        }
+        let pic = pic_of(image.Image { w, h, pixels }, want)?
+        assert pic.side == 3 && pic.pixels == middle
+    }
+    for w in [2u32, 3, 5] {
+        let broken = image.Image { w, h: 3, pixels: [1, 2, 3] }
+        assert (try pic_of(move broken, want)).ok().is_none()
+    }
+}
+
+test "JPEG thumbnails keep whole edges, leave wide and full covers alone, and reject bad frames" {
+    let previous = Thumbnail {}
+    for (width, height) in [(400u32, 400u32), (401, 401), (400, 304), (200, 200)] {
+        let pixels: Vec<u8> = Vec.with_capacity(width.to_u64() * height.to_u64() * 4)
+        for y in 0..height {
+            for x in 0..width {
+                pixels.push((x % 256).to_u8())
+                pixels.push((y % 256).to_u8())
+                pixels.push(((x + 2 * y) % 256).to_u8())
+                pixels.push(255)
+            }
+        }
+        let bytes = image.jpeg_encode_420(image.Image { w: width, h: height, pixels }, 88)?
+        for (side, scale) in [(12u32, 1u32), (32, 2), (48, 4), (96, 4), (110, 8), (208, 8)] {
+            let want = Want { url: "file:jpeg", side }
+            let pic = previous.make(bytes.clone(), want)?
+            let caps = image.Caps.default()
+            let img = if width == 400 && height == 400 && scale < 8 {
+                image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale })?
+            } else { image.decode(bytes, caps)? }
+            let expected = pic_of(move img, want)?
+            if expected.colors is .Some(colors) && colors.near_tie && scale < 8 {
+                expected = pic_of(image.decode(bytes, caps)?, want)?
+            }
+            assert pic.pixels == expected.pixels
+            assert tint_of(pic.colors) == tint_of(expected.colors)
+        }
+    }
+    let bad: Vec<u8> = [0xff, 0xd8, 0xff, 0xc0]
+    assert (try previous.make(move bad, Want { url: "file:bad", side: 48 })).ok().is_none()
+}
+
+test "the worker reuses only identical local covers of the requested size" {
+    let a = image.png_encode(image.Image { w: 1, h: 1, pixels: [240, 30, 80, 255] })?
+    let b = image.png_encode(image.Image { w: 1, h: 1, pixels: [10, 80, 240, 255] })?
+    let c = Thumbnail {}
+    let first = c.make(a.clone(), Want { url: "file:track 1", side: 48 })?
+    let next = c.make(a.clone(), Want { url: "file:track 2", side: 48 })?
+    assert first.want.url != next.want.url && first.pixels == next.pixels
+    assert tint_of(first.colors) == tint_of(next.colors)
+    let changed = c.make(b.clone(), Want { url: "file:track 2", side: 48 })?
+    assert changed.pixels != next.pixels && tint_of(changed.colors) != tint_of(next.colors)
+    let large = c.make(b.clone(), Want { url: "file:track 3", side: 96 })?
+    assert large.pixels.len() == 96 * 96 * 4 && c.side == 96
+    let remote = c.make(a, Want { url: "https://example.test/pic", side: 48 })?
+    assert remote.pixels == first.pixels && c.source == b && c.side == 96
+    assert (try c.make([], Want { url: "file:broken", side: 96 })).ok().is_none()
+}
+
+test "shared thumbnails release a GPU image only after the last row" {
+    let p = SharedImage {}
+    let a = ui.ImageId { raw: 11 }
+    let b = ui.ImageId { raw: 12 }
+    let pixels: Vec<u8> = [4, 7, 1, 10]
+    assert p.same(pixels, 100).is_none()
+    p.remember(a, pixels.clone(), 200)
+    assert p.same([4, 7, 1, 11], 201).is_none()
+    assert p.same([4, 7], 202).is_none()
+    assert p.same(pixels, 300) == a
+    assert p.same(pixels, 400) == a
+    assert !p.release(a)
+    p.remember(b, [5, 2, 1, 19], 500)
+    assert p.same([5, 2, 1, 19], 501) == b
+    assert !p.release(a)
+    assert p.release(a)
+    p.expire(700_000_501)
+    assert p.same([5, 2, 1, 19], 700_000_502).is_none()
+    assert !p.release(b) && p.release(b)
+    assert p.extra.is_empty()
+    p.remember(a, pixels.clone(), 700_000_504)
+    assert p.release(a)
+    assert p.same(pixels, 700_000_505).is_none()
+}
+
+test "the media panel shares pending covers and never replaces one with a smaller copy" {
+    let c = Covers.new()
+    defer c.close()
+    let p = PanelArt {}
+    let panel = Want { url: "album", side: PANEL_SIDE }
+    c.scale = 1.0
+    assert p.needs_picture(c, "album") && !p.needs_picture(c, "")
+    assert !c.for_window(panel)
+    let page = Want { url: "album", side: c.side(true) }
+    assert c.for_window(page) && p.accept(page) && p.needs_picture(c, "album")
+    assert p.accept(panel) && !p.accept(panel) && !p.accept(page)
+    assert !p.needs_picture(c, "album") && p.needs_picture(c, "new")
+    assert p.accept(Want { url: "new", side: c.side(true) })
+    c.scale = 2.0
+    assert c.side(true) == PANEL_SIDE && c.for_window(panel)
+    let _ = c.get("album", true)
+    let new = c.take_wanted()
+    assert new.len() == 1 && !p.needs_picture(c, "album")
+    c.scale = 1.0
+    assert c.for_window(panel)
+    c.missing(new[0].clone())
+    assert p.needs_picture(c, "album")
+}
+
+test "mosaics use complete tiles, keep the last cover while loading and request each size once" {
+    let c = Covers.new()
+    defer c.close()
+    let tiles: Vec<str> = ["file:C:/Música/ç.flac", "https://example.test/a", "file:東京.mp3", "file:c"]
+    let first = mosaic(tiles)
+    let starts = tile_starts(first)
+    for i in 0u64..4 { assert first[starts[i]..starts[i + 1] - 1] == tiles[i] }
+    assert c.steady("p", first, false) == first
+    c.touch(first, false)
+    let small = c.take_wanted()
+    assert small.len() == 4
+    for key in move small { c.put(move key, ui.ImageId.none(), 1) }
+    assert c.previous("p", first, false).is_none()
+    let changed = mosaic(["file:d", "file:e", "file:f", "file:g"])
+    for _ in 0u64..3 { assert c.steady("p", changed, false) == first }
+    let wants = c.take_wanted()
+    assert wants.len() == 4
+    for i in 0u64..3 { c.put(wants[i].clone(), ui.ImageId.none(), 2) }
+    assert c.steady("p", changed, false) == first && c.take_wanted().is_empty()
+    c.missing(wants[3].clone())
+    assert c.steady("p", changed, false) == changed && c.take_wanted().is_empty()
+    assert c.steady("p", first, true) == first
+    let big = c.take_wanted()
+    assert big.len() == 4 && big[0].side == c.side(true)
+    assert c.wide(tiles[1]) is .None && c.wide(tiles[1]) is .None
+    let wide = c.take_wanted()
+    assert wide.len() == 1 && wide[0].wide()
+    c.put(wide[0].clone(), ui.ImageId.none(), 7, .None, 1.4)
+    if c.wide(tiles[1]) is .Some(x) { assert x.tint == 7 && x.tall > 1.3 } else { assert false }
+}
+
+test "only recently visible playlists need a fallback picture after a long scroll" {
+    let c = Covers.new()
+    defer c.close()
+    let first = mosaic(["file:1", "file:2", "file:3", "file:4"])
+    let next = mosaic(["file:5", "file:6", "file:7", "file:8"])
+    let _ = c.steady("current", first, false)
+    let initial = c.take_wanted()
+    for key in move initial { c.put(move key, ui.ImageId.none(), 1) }
+    for i in 0u64..240 {
+        let _ = c.previous("p$i", first, false)
+        let _ = c.previous("current", first, false)
+        let _ = c.take_wanted()
+    }
+    assert c.steady("p0", next, false) == next
+    assert c.steady("current", next, false) == first
+    assert c.steady("p239", next, false) == first
+    assert c.take_wanted().len() == 4
+}
+
+test "a playlist needs four distinct pictures, a complete list, or a hundred rows" {
+    assert made_of(["", "a", "a", "b", "c"], false) is .None
+    assert made_of(["", "a", "a", "b", "c"], true) == .Some("a")
+    assert made_of(["a", "b", "a", "c", "d", "e"], false) == .Some("mosaic:a|b|c|d")
+    assert made_of(["file:m" for _ in 0u64..100], false) == .Some("file:m")
+    let d = Desk { config: librespot.Config {} }
+    let .Some(id) = librespot.Id.parse("0000000000000000000001") else { assert false; return }
+    let p = librespot.Playlist { uri: librespot.Uri { kind: .Playlist, id }, total: 5, rows: [librespot.Row { uri: "$i" } for i in 0u64..5] }
+    for i in 0u64..3 { d.songs.put("$i", Song { uri: "$i", cover: "c$i" }) }
+    assert d.cover_of(p) is .None
+    d.songs.put("3", Song { uri: "3", cover: "c3" })
+    assert d.cover_of(p) == .Some("mosaic:c0|c1|c2|c3")
+}
+
+test "borrowed cover keys keep the visible size and evict the oldest hidden picture" {
+    let c = Covers.new()
+    defer c.close()
+    let url = "file:C:/Música/azul.mp3"
+    let small = Want { url: url.clone(), side: c.side(false) }
+    if ui.ExternalSlot.new(1) is .Some(slot) {
+        c.put(small.clone(), ui.ImageId.external(slot), 123)
+    } else { assert false }
+    for i in 1u64..SMALL_MOST {
+        c.put(Want { url: "file:old$i", side: c.side(false) }, ui.ImageId.none(), 8)
+    }
+    assert c.take_wanted().is_empty()
+    c.put(Want { url: "file:new", side: c.side(false) }, ui.ImageId.none(), 9)
+    // One request, even if a small substitute is drawn a number of times.
+    assert c.get(url, true).is_external() && c.get(url, true).is_external()
+    c.drawn()
+    let wants = c.take_wanted()
+    assert wants.len() == 1 && wants[0].url == url && wants[0].side == c.side(true)
+    assert c.take_wanted().is_empty() && c.take_wanted().is_empty()
+    let gone = c.trim()
+    assert gone.len() == 1 && gone[0].is_none() && c.has(small)
+    assert c.tint(mosaic([url.clone(), "b", "c", "d"])) == .Some(123)
+    c.put(wants[0].clone(), ui.ImageId.none(), 321)
+    assert c.get(url, true).is_none() && c.get(url, false).is_external()
+    assert c.tint(url) == .Some(321) && c.take_wanted().is_empty()
+}
+
+test "many unavailable covers leave pending requests and current misses alone" {
+    let c = Covers.new()
+    defer c.close()
+    let _ = c.get("pending", false)
+    let _ = c.get("visible", false)
+    let first = c.take_wanted()
+    assert first.len() == 2
+    c.missing(first[1].clone())
+    for i in 0u64..700 {
+        let _ = c.get("pending", false)
+        let _ = c.get("visible", false)
+        let _ = c.get("old-$i", false)
+        let wants = c.take_wanted()
+        assert wants.len() == 1 && wants[0].url == "old-$i"
+        c.missing(wants[0].clone())
+    }
+    let _ = c.get("pending", false)
+    let _ = c.get("visible", false)
+    let _ = c.get("old-699", false)
+    assert c.take_wanted().is_empty()
+    let _ = c.get("old-0", false)
+    let again = c.take_wanted()
+    assert again.len() == 1 && again[0].url == "old-0"
+    c.put(first[0].clone(), ui.ImageId.none(), 123)
+    assert c.tint("pending") == .Some(123)
+    c.forget_missing()
+    let _ = c.get("visible", false)
+    let refreshed = c.take_wanted()
+    assert refreshed.len() == 1 && refreshed[0].url == "visible"
+}
+
+test "a stream of covers retires earlier uploads without evicting a visible substitute" {
+    let c = Covers.new()
+    defer c.close()
+    let side = c.side(false)
+    let current = Want { url: "file:visible", side }
+    let .Some(slot) = ui.ExternalSlot.new(1) else { assert false; return }
+    c.put(current.clone(), ui.ImageId.external(slot), 1)
+    let _ = c.take_wanted()
+    let gone: u64 = 0
+    for frame in 0u64..120 {
+        // The larger size has not arrived. The small one is still on screen.
+        assert c.get(current.url, true).is_external()
+        if frame > 0 {
+            let prior = "file:row-${frame - 1}-0"
+            assert c.tint(prior) == .Some(42)
+            c.touch(prior, false)
+        }
+        c.drawn()
+        for i in 0u64..8 {
+            c.put(Want { url: "file:row-$frame-$i", side }, ui.ImageId.none(), 42)
+        }
+        for id in c.trim() { assert id.is_none(); gone += 1 }
+        assert c.has(current)
+        assert frame * 8 + 9 - gone <= SMALL_MOST + 8
+        let _ = c.take_wanted()
+    }
+    assert gone > 850 && c.tint("file:row-0-0") is .None
+    assert c.tint("file:row-119-7") == .Some(42)
+}
+
+test "the queue draws the same rows it hits after a long scroll" {
+    let s = State { right: .Queue, w: 1280.0, h: 820.0 }
+    s.queue.mine = [Entry { key: i + 1, song: 0, mine: true } for i in 0u64..2048]
+    s.queue.rest = [Entry { key: 3000 + i, song: 0 } for i in 0u64..60]
+    let x = s.w - 32.0
+    for own in [true, false] {
+        let n = if own { s.queue.mine.len() } else { s.queue.rest.len() }
+        s.right_scroll = s.line_top(own) + (n - 12).to_f32() * LINE_ROW + 0.5
+        let (first, end) = queue_rows(s.line_top(own) - s.right_scroll, s.line_h(), n)
+        assert first == n - 12 && end > first && end <= n
+        let entry = if own { s.queue.mine[first] } else { s.queue.rest[first] }
+        assert s.spot_at(x, 1.0) == .Line(entry.key)
+        assert s.spot_at(x, LINE_ROW) == .Line(entry.key + 1)
+    }
+    assert queue_rows(0.0, LINE_ROW, 20) == (0, 1)
+    assert queue_rows(0.0 - LINE_ROW, LINE_ROW, 20) == (1, 2)
+    assert queue_rows(-0.5, LINE_ROW, 20) == (0, 2)
+    assert queue_rows(-0.5, LINE_ROW, 1) == (0, 1)
+    assert queue_rows(-0.5, 0.0, 20) == (0, 0)
+    assert queue_rows(LINE_ROW, LINE_ROW, 20) == (0, 0)
+    assert jam_top(3, 2) + LINE_ROW + 44.0 == jam_top(3, 3)
+    assert jam_top(0, 0) == LINE_TOP
+}
+
 test "the queue and the lyrics take the song's panel's place and give it back" {
     let s = State { right: .Now }
     let cmds = ui.Cmds.new<Msg>()
@@ -391,6 +706,72 @@ test "a line dragged to the sidebar's edge rolls it on" {
 
 priv fn times_in(s: State, uri: str, n: u32) -> u64 { if s.lib.list(uri) is .Some(l) { [x.mark.clone() for x in l.rows if x.song == n].len() } else { 0 } }
 
+test "the playlist picker includes both headers and only the ticks in the viewport" {
+    for (had, rest) in [(0u64, 20u64), (7, 14), (17, 0), (1, 1)] {
+        let heights: Vec<f32> = []
+        for n in [had, rest] { if n > 0 {
+            heights.push(36.0)
+            for _ in 0..n { heights.push(58.0) }
+        } }
+        let h: f32 = 0.0
+        for by in heights { h += by }
+        for room in [60.0f32, 123.5, 473.0] {
+            for i in 0u64..85 {
+                let off = std.f32.min(i.to_f32() * 17.5, std.f32.max(h + 10.0 - room, 0.0))
+                let span = tick_span(off, room, had, rest)
+                assert span.count == heights.len()
+                let y = 0.0 - off
+                for k in 0..heights.len() {
+                    if k == span.first { assert span.top == y }
+                    assert (k >= span.first && k < span.end) == (y < room && y + heights[k] > 0.0)
+                    y += heights[k]
+                }
+            }
+        }
+    }
+}
+
+test "the picker scrolls to the last playlist, can tick it and starts a filter at the top" {
+    let look = a_look()
+    defer look.close()
+    let r = rig(look)
+    let cmds = ui.Cmds.new<Msg>()
+    r.s.lib.side = [Side { uri: "spotify:playlist:test$i", name: "Set $i", mine: true, added_ms: 2000 - i.to_i64() } for i in 0u64..128]
+    let last = "spotify:playlist:test127"
+    r.s.lib.fresh(List { uri: last.clone(), name: "Set 127", rows: [], total: 0 })
+    on(mut r.s, .Adder { songs: [0], x: 300.0, y: 700.0 }, mut cmds)
+    let ticket = if r.s.adder is .Some(a) { a.ticket } else { 0 }
+    r.s.news(.Where { ticket, lists: [("spotify:playlist:test$i", if i < 2 { [0u64] } else { [] }, 0i64) for i in 0u64..128], done: true }, mut cmds)
+    let lists = ui.key("window").child("adder").child("panel").child("in").child("lists")
+    r.w.invalidate()
+    r.turn(look, .Move { x: 344.0, y: 355.0 })
+    assert r.w.rect_of(lists.index(0)) is .Some(_) && r.w.rect_of(lists.index(127)) is .None
+    let before = r.s.off()
+    r.turn(look, .Wheel { x: 344.0, y: 355.0, dy: 99999.0 })
+    assert r.s.off() == before && r.w.rect_of(lists.index(0)) is .None
+    let y = if r.w.rect_of(lists.index(127)) is .Some(b) { b.y + 24.0 } else { -1.0 }
+    assert y > 400.0 && y < 700.0
+    r.turn(look, .Down { x: 344.0, y })
+    r.turn(look, .Up { x: 344.0, y })
+    assert times_in(r.s, last, 0) == 1
+    on(mut r.s, .AdderText("Set 1"), mut cmds)
+    if r.s.adder is .Some(a) { assert a.off == 0.0 && a.text == "Set 1" } else { assert false }
+}
+
+test "the picker finds a large selection with duplicates and inserts just the missing songs" {
+    let s = pretend_state()
+    let cmds = ui.Cmds.new<Msg>()
+    let uri = "spotify:playlist:chosen"
+    s.lib.side.push(Side { uri: uri.clone(), name: "Chosen", mine: true })
+    s.lib.fresh(List { uri: uri.clone(), rows: [Row { song: 1, mark: "a" }, Row { song: 3, mark: "b" }], total: 2 })
+    on(mut s, .Adder { songs: [1, 3, 2, 1, 4, 5, 3, 4000], x: 0.0, y: 0.0 }, mut cmds)
+    if s.adder is .Some(a) { assert a.has.get_cloned(uri) == .Some([0, 1, 3, 6]) } else { assert false }
+    on(mut s, .AdderTick(uri.clone()), mut cmds)
+    for n in [1u32, 2, 3, 4, 5, 4000] { assert times_in(s, uri, n) == 1 }
+    on(mut s, .AdderTick(uri.clone()), mut cmds)
+    for n in [1u32, 2, 3, 4, 5, 4000] { assert times_in(s, uri, n) == 0 }
+}
+
 test "ticks put songs into playlists and take them out, late answers don't undo them" {
     let s = pretend_state()
     let cmds = ui.Cmds.new<Msg>()
@@ -439,6 +820,36 @@ test "in the panel only keys that work there are named; the app names them all" 
     if !(std.os.target() is .MacOs) { assert key_on("⌘K") == "Ctrl+K" && key_on("⌘ ↑") == "Ctrl ↑" && key_on("⌃⌘F") == "F11" && on_pc("On This Mac") == "On This PC" }
 }
 
+test "timed rows follow new lyrics and a resized panel, including a same-length replacement" {
+    let look = a_look()
+    defer look.close()
+    let r = rig(look)
+    let cmds = ui.Cmds.new<Msg>()
+    r.s.right = .Lyrics
+    r.s.words_of = r.s.play.song
+    let song = r.s.lib.songs.get(r.s.play.song ?? 0).uri.clone()
+    let last: u64 = 0
+    for k in 0u64..4 {
+        if k == 0 || k == 2 {
+            let words = if k == 0 { "This line is long enough to wrap in the panel and to measure more than one row" } else { "音楽" }
+            r.s.news(.Words { uri: song.clone(), words: .Timed([Verse { ms: 0, words: words.clone() }]) }, mut cmds)
+        }
+        // A volume change updates the controls but cannot change the words.
+        if k == 1 { on(mut r.s, .Volume(0.6), mut cmds) }
+        if k == 3 { r.s.right_wide -= 50.0 }
+        r.w.invalidate()
+        let _ = r.w.step_with(r.s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+        let (rev, rows) = look.verses.with { mut x => (x.revision, if x.lines is .Some(l) { l.spans.len() } else { 0 }) }
+        assert if k == 1 { rev == last } else { rev > last }
+        assert if k < 2 { rows > 1 } else { rows == 1 }
+        last = rev
+    }
+    r.s.news(.Words { uri: song.clone(), words: .Timed([]) }, mut cmds)
+    r.w.invalidate()
+    let _ = r.w.step_with(r.s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+    assert look.verses.with { mut x => x.revision } == last
+}
+
 test "a line of the words breaks where it may, whole, and no row is wider than the panel" {
     let look = a_look()
     defer look.close()
@@ -447,7 +858,9 @@ test "a line of the words breaks where it may, whole, and no row is wider than t
     let _ = r.w.step_with(r.s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v =>
         let font = ui.Font.sized(23.0, BOLD)
         for t in texts { for w in [60.0f32, 110.0, 180.0, 400.0] {
-            let rows = broken(mut v, t, font, w)
+            let spans: Vec<(u64, u64)> = []
+            break_rows(mut v, mut spans, t, font, w)
+            let rows = [t[a..b].clone() for (a, b) in spans]
             let all = std.text.join(rows, "")
             assert all.replace(" ", "") == t.replace(" ", "")
             for x in rows { assert v.measure_text(x, font) <= w && !x.starts_with("、") && !x.starts_with("。") && !x.starts_with("っ") }
@@ -516,6 +929,18 @@ test "Spotify's mirror of the Liked Songs doesn't stand beside them" {
     assert [c.uri.clone() for c in s.recent] == [LIKED.clone(), "spotify:playlist:mine"] && s.home[0].cards.is_empty()
     s.side_here([Side { uri: twin.uri.clone(), name: "Liked Songs", cover: twin.cover.clone() }])
     assert !s.lib.side.any({ x => x.uri == twin.uri }) && s.lib.side.any({ x => x.uri == LIKED })
+}
+
+test "recall remaps duplicate songs in place and drops bad rows without losing their neighbours" {
+    let s = State {}
+    let _ = s.lib.songs.put(Song { uri: "old" })
+    s.recall(Kept {
+        songs: [Song { uri: "a" }, Song { uri: "b" }, Song { uri: "a", name: "A" }],
+        lists: [List { uri: "p", rows: [Row { song: 2, mark: "x" }, Row { song: 3 }, Row { song: 1, added_ms: 123 }, Row { song: 0 }] }],
+        side: [], recent: [], home: [],
+    })
+    assert s.lib.songs.known() == 3 && s.lib.songs.get(1).name == "A"
+    assert s.lib.list("p") is .Some(l) && l.rows == [Row { song: 1, mark: "x" }, Row { song: 2, added_ms: 123 }, Row { song: 1 }]
 }
 
 test "Home's chips and all of a shelf" {
@@ -653,6 +1078,24 @@ test "the clock ticks only where it is seen" {
     assert s.tick_ms(false) == 0
     s.play.on = true
     assert s.tick_ms(false) == 250
+    assert s.tick_ms(false, 0) == 0 && s.tick_ms(false, 2) == 1000
+    s.focused = false
+    assert s.tick_ms(false) == 1000
+    s.play.held = .Some(0.5)
+    assert s.tick_ms(false) == 250
+    s.play.held = .None
+    s.words = .Timed([])
+    let timed: i64 = if std.os.target() is .Windows { 1000 } else { 250 }
+    assert s.tick_ms(false) == timed
+    s.right = .Queue
+    assert s.tick_ms(false) == 1000
+    s.right = .Lyrics
+    assert s.tick_ms(false) == timed
+    assert s.tick_ms(false, 2) == timed && s.tick_ms(false, 0) == 0
+    s.play.loading = true
+    assert s.tick_ms(false) == 0
+    s.play.loading = false
+    s.focused = true
     // Pictures that the window takes wake it anyway; those that lie under it don't.
     s.stage = true
     s.awake = true
@@ -660,7 +1103,46 @@ test "the clock ticks only where it is seen" {
     s.awake = false
     assert s.tick_ms(true) == 0
     s.stage_words = true
-    assert s.tick_ms(true) == 50
+    assert s.tick_ms(true) == (if std.os.target() is .Windows { 0 } else { 50 })
+}
+
+test "a long track advances by physical pixels while the bar is not held" {
+    if !(std.os.target() is .Windows) { return }
+    let s = State { w: 1280.0, scale: 1.0, zoom: 1.0 }
+    s.play.on = true
+    s.play.song = .Some(s.lib.songs.put(Song { uri: "file:long", ms: 1_280_000 }))
+    assert s.tick_ms(false) == 1000
+    s.scale = 2.0
+    assert s.tick_ms(false) == 500
+    s.zoom = 1.25
+    assert s.tick_ms(false) == 250
+    s.w = 960.0
+    assert s.tick_ms(false) == 500
+    s.play.held = .Some(0.3)
+    assert s.tick_ms(false) == 250
+    assert s.tick_ms(false, 0) == 0
+    s.play.held = .None
+    s.play.song = .Some(s.lib.songs.put(Song { uri: "file:short", ms: 180_000 }))
+    assert s.tick_ms(false) == 250
+}
+
+test "the next lyric wake follows the visible panel and the same quarter-second lead as its words" {
+    let s = State { w: 1280.0, h: 820.0, right: .Lyrics }
+    s.words = .Timed([Verse { ms: 1200, words: "A" }, Verse { ms: 5600, words: "B" }])
+    assert s.verse_cue() == (0, 1200)
+    s.play.at_ms = 949
+    assert s.verse_cue() == (0, 1200)
+    s.play.at_ms = 950
+    assert s.verse_cue() == (1, 5600)
+    s.right = .Queue
+    assert s.verse_cue() == (0, 0)
+    s.stage = true
+    s.stage_words = true
+    assert s.verse_cue() == (1, 5600)
+    s.play.at_ms = 5350
+    assert s.verse_cue() == (2, 0)
+    s.stage_words = false
+    assert s.verse_cue() == (0, 0)
 }
 
 test "the arrow keys go through what was searched before, and Enter takes one" {

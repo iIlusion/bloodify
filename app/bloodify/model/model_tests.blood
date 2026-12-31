@@ -226,6 +226,21 @@ priv fn some_change(mut d: Dice, have: Vec<str>, mut n: u64) -> Edit {
     }
 }
 
+test "pages arriving before and during edits survive rollback and confirmation" {
+    let l = Library {}
+    l.fresh(List { uri: "p", rows: rows(1), total: 5 })
+    l.more("p", rows(1, 1))
+    l.edit(1, .Remove { list: "p", marks: ["r0"] })
+    l.more("p", rows(2, 2))
+    assert marks(l, "p") == ["r1", "r2", "r3"]
+    l.failed(1)
+    assert marks(l, "p") == ["r0", "r1", "r2", "r3"]
+    l.edit(2, .Remove { list: "p", marks: ["r2"] })
+    l.more("p", rows(1, 4))
+    l.settled(2, [])
+    assert marks(l, "p") == ["r0", "r1", "r3", "r4"]
+}
+
 test "changes meet Spotify's answers in any order, and the list ends as it is there" (seed: u64) {
     let d = Dice.of(seed)
     let l = Library {}
@@ -327,6 +342,45 @@ test "a page shows the blocks that are in view" (seed: u64) {
     }
 }
 
+test "uniform shelves keep every visible block at its position without storing each height" {
+    for count in [0u64, 1, 2, 40, 3600] {
+        let grid = Page { hero: 123.5, head: 32.0, rows: 13, lines: count, line_h: 245.25, shelves: [198.5, 340.0] }
+        let all = [245.25f32 for _ in 0..count]
+        all.push(198.5)
+        all.push(340.0)
+        let expanded = Page { hero: grid.hero, head: grid.head, rows: grid.rows, shelves: all }
+        assert grid.height() == expanded.height() && grid.blocks() == expanded.blocks()
+        for i in [0u64, count / 2, count] {
+            let edge = grid.top_of_row(grid.rows) + i.to_f32() * grid.line_h
+            for off in [0.0f32, edge - 0.25, edge, edge + 0.25, edge + 198.5, grid.height() - grid.end] {
+                let a = grid.span(off, 688.5)
+                let b = expanded.span(off, 688.5)
+                assert a.first == b.first && a.end == b.end && a.top == b.top
+            }
+        }
+    }
+}
+
+test "a large collection lays out only the visible lines of its shelf or search results" {
+    let s = pretend_state()
+    let uri = "${SECTION}extra"
+    let shelf = Shelf { uri: uri.clone(), name: "Albums", cards: [Card { uri: "album:$i" } for i in 0u64..1763] }
+    s.home = [shelf.clone()]
+    s.found = Found { text: "album", shelves: [shelf] }
+    s.find_only = "Albums"
+    for w in [1221.0f32, 1560.0] {
+        s.w = w
+        let (per, _) = cards(s.inner_w())
+        for search in [false, true] {
+            s.place = if search { .Search } else { .Shelf { of: uri.clone(), name: "Albums" } }
+            let page = s.page()
+            assert page.lines == (1763 + per - 1) / per && page.shelves.is_empty()
+            let span = page.span(s.most(), s.main_h())
+            assert span.first > 2 && span.end == page.blocks() && span.end - span.first < 12
+        }
+    }
+}
+
 test "words, times, numbers" {
     assert clock(187_000) == "3:07" && clock(3_729_000) == "1:02:09"
     assert length(784 * 60_000) == "13 h 4 min" && count(5000) == "5,000" && count(1234007) == "1,234,007"
@@ -335,6 +389,132 @@ test "words, times, numbers" {
     let vs = pretend_words()
     assert verse_at(vs, 0) is .None && verse_at(vs, 9_100) == .Some(0) && verse_at(vs, 999_999) == .Some(vs.len() - 1)
     assert link_of("spotify:track:abc") == "https://open.spotify.com/track/abc"
+}
+
+test "reused search text folds full UTF-8 and keeps word boundaries between fields" {
+    let bytes: Vec<u8> = []
+    for part in ["aBC", "MáRo ÇãＦé ж Σ", "İ", "सीता", "東京", "🎶"] {
+        let word = std.text.lower(part)
+        assert score_in(mut bytes, [word.clone()], part) == 4
+        assert score_in(mut bytes, ["two", word.clone(), "spaces"], "TWO  spaces", "", part) == 10
+        assert score_in(mut bytes, [word.clone(), "two", "spaces"], "TWO", part, "spaces") == 10
+        assert score_in(mut bytes, [word], "no") == 0
+    }
+    assert score_in(mut bytes, ["aa"], "a", "A") == 0
+    assert score_in(mut bytes, ["ño"], "SueÑO") == 1
+    assert score_in(mut bytes, [], "") == 1
+}
+
+test "the palette keeps stable ties, late better results and the selected songs" {
+    let s = State {}
+    for i in 0u64..90 {
+        s.lib.side.push(Side { uri: "p:$i", name: "aNuvem $i", mine: true })
+    }
+    s.lib.side.push(Side { uri: "p:90", name: "Nuvem forte", mine: true })
+    let ids = [i.to_u32() for i in 0u64..512]
+    s.palette = .Some(Palette { adding: ids.clone() })
+    s.palette_find("NUVEM")
+    if s.palette is .Some(p) {
+        assert p.found.len() == 41 && p.found[0].label == "Nuvem forte"
+        for i in 0u64..39 {
+            assert p.found[i + 1].label == "aNuvem $i"
+            if p.found[i + 1].msg is .AddSongs { list, songs } {
+                assert list == "p:$i" && songs == ids
+            } else { assert false }
+        }
+        assert p.found[40].msg is .NewListOf(_)
+    } else { assert false }
+    s.palette = .Some(Palette {})
+    s.palette_find("   ")
+    if s.palette is .Some(p) { assert p.found.len() == 40 } else { assert false }
+}
+
+test "the first batch reuses numbers even across duplicates, then respects retired numbers" {
+    let t = Songs {}
+    assert t.put_all([]).is_empty()
+    let input: Vec<Song> = [
+        Song { uri: "a", by: "first" }, Song { uri: "a", by: "again" },
+        Song { uri: "b", album: "old" }, Song { uri: "a", by: "last", by_uris: ["artist:a"] },
+        Song { uri: "c", name: "third" }, Song { uri: "b", album: "new" },
+    ]
+    assert t.put_all(move input) == [0, 0, 1, 0, 2, 1]
+    assert t.known() == 3 && t.len() == 3
+    assert t.get(0).by == "last" && t.get(0).by_uris == ["artist:a"]
+    assert t.get(1).album == "new" && t.get(2).name == "third"
+    assert t.find("b") == .Some(1) && t.put(Song { uri: "c" }) == 2
+    let none: Set<u32> = Set.new()
+    assert t.keep(none) == ["a", "b", "c"]
+    assert t.known() == 0 && t.len() == 3
+    assert t.put_all([Song { uri: "b" }, Song { uri: "c" }, Song { uri: "b", ms: 50 }]) == [3, 4, 3]
+    assert t.get(1).uri.is_empty() && t.get(3).ms == 50 && t.find("c") == .Some(4)
+}
+
+test "compaction preserves live numbers, empty old numbers and palette playback" {
+    let s = State {}
+    let _ = s.lib.songs.put_all([Song { uri: "u:$i", name: "Faixa $i" } for i in 0u64..16])
+    let kept: Set<u32> = Set.new()
+    kept.insert(4)
+    kept.insert(14)
+    assert s.lib.songs.keep(kept).len() == 14
+    assert s.lib.songs.keep(kept).is_empty()
+    assert s.lib.songs.find("u:1") is .None && s.lib.songs.get(1).uri.is_empty()
+    assert s.lib.songs.put(Song { uri: "u:4", name: "Troca" }) == 4
+    assert s.lib.songs.get(4).name == "Troca"
+    assert s.lib.songs.put(Song { uri: "u:1", name: "Faixa 1" }) == 16
+    assert s.lib.songs.get(1).uri.is_empty() && s.lib.songs.find("u:1") == .Some(16)
+    assert s.lib.songs.len() == 17 && s.lib.songs.known() == 3
+    s.palette = .Some(Palette {})
+    s.palette_find("  faixa  ")
+    if s.palette is .Some(p) {
+        assert p.found.len() == 3 && p.found[0].label == "Faixa 14"
+        if p.found[0].msg is .PlaySong(n) { assert n == 14 } else { assert false }
+        if p.found[1].msg is .PlaySong(n) { assert n == 16 } else { assert false }
+        if p.found[2].msg is .SearchFor(q) { assert q == "faixa" } else { assert false }
+    } else { assert false }
+    let none: Set<u32> = Set.new()
+    assert s.lib.songs.keep(none) == ["u:4", "u:14", "u:1"]
+    assert s.lib.songs.put(Song { uri: "u:14" }) == 17
+    assert s.lib.songs.get(14).uri.is_empty() && s.lib.songs.get(17).uri == "u:14"
+}
+
+test "library indexes preserve nested folders and queued covers use the latest revision" {
+    let d = Desk { config: librespot.Config {} }
+    let .Some(a) = librespot.Id.parse("0000000000000000000001") else { assert false; return }
+    let .Some(b) = librespot.Id.parse("0000000000000000000002") else { assert false; return }
+    let .Some(c) = librespot.Id.parse("0000000000000000000003") else { assert false; return }
+    let one = librespot.Uri { kind: .Playlist, id: a }
+    let two = librespot.Uri { kind: .Playlist, id: b }
+    let three = librespot.Uri { kind: .Playlist, id: c }
+    let lib = librespot.Library {
+        lists: [
+            librespot.Shelf { uri: one, inside: "inner", name: "First", can_edit: true },
+            librespot.Shelf { uri: two, name: "Not mine" },
+            librespot.Shelf { uri: three, name: "Third", revision: [1], length: 10, can_edit: true }
+        ],
+        folders: [
+            librespot.Folder { uri: "outer", inside: "", name: "A", path: "A", at: 0, added_ms: 1, length: 1 },
+            librespot.Folder { uri: "inner", inside: "outer", name: "B", path: "A/B", at: 0, added_ms: 2, length: 1 },
+            librespot.Folder { uri: "empty", inside: "", name: "C", path: "C", at: 3, added_ms: 3, length: 0 }
+        ]
+    }
+    let side = d.playlist_side(lib)
+    assert [x.name.clone() for x in side] == ["A", "B", "First", "Not mine", "Third", "C"]
+    assert [x.depth for x in side] == [0, 1, 2, 0, 0, 0]
+    assert d.next_unread() == .Some(one) && d.next_unread() == .Some(three) && d.next_unread() is .None
+    d.want_dress(one.text())
+    d.want_dress(three.text())
+    d.want_dress(three.text())
+    d.want_dress("not in the library")
+    assert d.to_dress.len() == 2
+    let _ = d.playlist_side(librespot.Library { lists: [librespot.Shelf { uri: three, length: 30, revision: [3, 2], can_edit: true }], folders: [] })
+    d.want_dress(three.text())
+    assert d.next_unread() == .Some(three) && d.next_unread() is .None
+    if d.next_cover() is .Some((text, x)) {
+        assert text == three.text() && x.uri == three && x.length == 30 && x.revision == [3, 2]
+    } else { assert false }
+    assert d.next_cover() is .None
+    d.want_dress(three.text())
+    assert d.next_cover() is .Some(_) && d.next_cover() is .None
 }
 
 priv fn some_side() -> Vec<Side> {
@@ -346,6 +526,38 @@ priv fn some_side() -> Vec<Side> {
     ]
 }
 priv fn names(b: Browse, side: Vec<Side>) -> str { std.text.join([side[x.i].name.clone() for x in b.arrange(side)], " ") }
+
+test "pins and ties keep their first order across sidebar and page sorts" {
+    let side: Vec<Side> = [
+        Side { name: "Untimed", by: "z" },
+        Side { name: "Old", by: "z", added_ms: -1 },
+        Side { name: "Música", by: "東京", added_ms: 20 },
+        Side { name: "MÚSICA", by: "東京", added_ms: 20 },
+        Side { name: "One", pinned: 2 },
+        Side { name: "Two", pinned: 2 },
+    ]
+    assert names(Browse { by: .Added }, side) == "One Two Música MÚSICA Old Untimed"
+    assert names(Browse { by: .Custom }, side) == "One Two Untimed Old Música MÚSICA"
+    assert names(Browse { by: .Creator }, side) == "One Two Old Untimed Música MÚSICA"
+
+    let songs = Songs {}
+    let l = List { uri: "mixed" }
+    for i in 0u64..1024 {
+        let a = if i % 2 == 0 { "First long artist name" } else { "First long artist NÁME" }
+        let n = songs.put(Song { uri: "track:$i", by: a.clone(), album: "", ms: 123 })
+        l.rows.push(Row { song: n, added_ms: (i % 2).to_i64() })
+    }
+    let indices = [i.to_u32() for i in 0u64..1024]
+    for down in [true, false] {
+        let columns: Vec<Col> = [.Artist, .Album, .Length]
+        for col in columns { assert l.sorted(songs, Sorted { by: col, down }) == indices }
+        let days = l.sorted(songs, Sorted { by: .Added, down })
+        for i in 0u64..512 {
+            assert days[i] == (2 * i + (if down { 1 } else { 0 })).to_u32()
+            assert days[i + 512] == (2 * i + (if down { 0 } else { 1 })).to_u32()
+        }
+    }
+}
 
 test "the library in every order, by its chips, folders open and closed" {
     let s = some_side()
@@ -403,6 +615,45 @@ test "what is moved in the library goes back to its place" (seed: u64) {
 }
 
 priv fn page(k: u64) -> News { .List { list: List { uri: "l:$k", total: 100, rows: [Row { song: i.to_u32(), mark: "$i" } for i in 0..100] }, songs: [Song { uri: "s:${k * 100 + i}", name: "Song ${k * 100 + i}" } for i in 0..100] } }
+
+test "song numbers survive a hole in the first group, empty groups and reusing the last page" {
+    for count in [1u64, 63, 64, 65, 127, 128, 129, 257, 2048] {
+        let songs = Songs {}
+        let used: Set<u32> = Set.new()
+        for i in 0..count {
+            let n = songs.put(Song { uri: "s$i", name: "kept" })
+            assert n.to_u64() == i
+            used.insert(n)
+        }
+        assert songs.keep(used).is_empty()
+        for i in 0..count { if i % 67 > 2 { let _ = used.remove(i.to_u32()) } }
+        let gone = songs.keep(used)
+        assert songs.len() == count && songs.known() + gone.len() == count
+        for i in 0..count {
+            let n = i.to_u32()
+            if used.contains(n) {
+                assert songs.get(n).uri == "s$i" && songs.find("s$i") == .Some(n)
+                assert songs.put(Song { uri: "s$i", name: "changed" }) == n
+            } else {
+                assert songs.get(n).uri.is_empty() && songs.find("s$i").is_none()
+            }
+        }
+        let incoming = [Song { uri: "new$i" } for i in 0u64..80]
+        let ids = songs.put_all(move incoming)
+        for i in 0..ids.len() {
+            assert ids[i].to_u64() == count + i && songs.get(ids[i]).uri == "new$i"
+            if i != 1 { used.insert(ids[i]) }
+        }
+        assert songs.keep(used) == ["new1"]
+        for n in used.items_view() { assert songs.find(songs.get(n).uri) == .Some(n) }
+        used.clear()
+        let _ = songs.keep(used)
+        assert songs.known() == 0 && songs.len() == count + 80
+        let first = songs.put(Song { uri: "s0" })
+        assert first.to_u64() == count + 80 && songs.get(0).uri.is_empty()
+        assert songs.find("s0") == .Some(first) && songs.get(first).uri == "s0"
+    }
+}
 
 test "forgetting leaves what is in use, and what comes back is as before" {
     let s = State {}
@@ -469,6 +720,32 @@ test "a playlist without a picture shows its songs' covers, and they follow ever
     assert l.art("spotify:playlist:b", "own") == "own" && l.list("spotify:playlist:b") is .Some(x) && x.cover == "own"
 }
 
+test "sort keys handle every ASCII byte, spaces and short ties" {
+    let out: Vec<u8> = []
+    name_key("    ", mut out)
+    assert out.is_empty()
+    for i in 0u64..128 {
+        let ch = std.text.from_utf8_lossy([i.to_u8()])
+        let key: Vec<u8> = []
+        name_key("A$ch", mut key)
+        let c = if i >= 65 && i <= 90 { i + 32 } else { i }
+        let rank = if c <= 32 { 1 } else if c < 48 { c - 31 }
+            else if c < 58 { c } else if c < 65 { c - 58 + 17 }
+            else if c < 97 { c - 91 + 24 } else if c < 123 { c } else { c - 123 + 30 }
+        assert key == [97u8, rank.to_u8()]
+    }
+    name_key("  ａＢ９！", mut out)
+    assert out == [97u8, 98, 57, 2]
+    let songs = Songs {}
+    let list = List { uri: "x" }
+    let labels = ["abcd", "A", "ab", "abcde", "abc", "áBCD", "", "abcd!", "Abcd9", "ABCDz", "abCd "]
+    for i in 0..labels.len() {
+        list.rows.push(Row { song: songs.put(Song { uri: "track:$i", name: labels[i].clone() }) })
+    }
+    assert list.sorted(songs, Sorted { by: .Title }) == [6, 1, 2, 4, 0, 5, 10, 7, 8, 3, 9]
+    assert list.sorted(songs, Sorted { by: .Title, down: true }) == [9, 3, 8, 7, 10, 0, 5, 4, 2, 1, 6]
+}
+
 test "names stand as people expect: signs, digits, letters without case and accents, then other scripts" {
     let names = ["Zebra", "zoo", "Émile", "emil", "(Intro)", "99 Red", "Ａpple", "über", "कमल", "अमर", "ツバメ", "つき", "東京", "  Abba", "क़लम", "abba", ""]
     let l = List { uri: "x" }
@@ -497,6 +774,23 @@ test "a title goes through its orders and back to the list's own" {
     now = sorted_next(.Some(Sorted { by: .Artist }), .Album)
     assert now == .Some(Sorted { by: .Album })
     assert sorted_next(sorted_next(now, .Album), .Album) == .None
+}
+
+test "a saved queue takes its latest row without losing manual entries or a duplicate song" {
+    let s = State {}
+    let ids = s.lib.songs.put_all([Song { uri: "file:$i", name: "Song $i" } for i in 0u64..4])
+    s.queue.start_with(LOCAL, "Local", [ids[0], ids[1], ids[0], ids[2]], .Some(1))
+    s.queue.add([ids[3], ids[3]])
+    let t = State {}
+    t.restore(s.saved())
+    let before = t.queue.mine.clone()
+    assert before.len() == 2 && t.queue.context.len() == 4
+    t.stand(Standing { from: LOCAL, place_in: 2, uri: "file:0", at_ms: 2345 })
+    assert t.play.at_ms == 2345 && t.queue.now is .Some(e) && e.place == 2
+    assert t.queue.rest.len() == 1 && t.lib.songs.get(t.queue.rest[0].song).uri == "file:2"
+    assert t.queue.mine == before && t.queue.past.is_empty()
+    t.stand(Standing { from: LOCAL, place_in: 99, uri: "file:1", at_ms: 6789 })
+    assert t.play.at_ms == 2345 && t.queue.mine == before
 }
 
 test "a sorted list plays, is searched, and loses the right row, a double one too, in the order that shows" {

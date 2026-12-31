@@ -292,8 +292,8 @@ pub fn Session.related(mut s: Session, artist: Uri) -> Vec<Card> needs { World }
 }
 
 /// A few words about anything, in the order asked. What Spotify does not know any more is left out.
-pub fn Session.cards(mut s: Session, uris: Vec<Uri>) -> Vec<Card> needs { World } fails { Error } {
-    let found = records(mut s, uris)?
+pub fn Session.cards(mut s: Session, uris: Vec<Uri>, move reading: Reading = Reading {}) -> Vec<Card> needs { World } fails { Error } {
+    let found = records(mut s, uris, move reading)?
     let m = market(s)
     // A playlist's head is a question of its own.
     let lists = [u for u in uris if u.kind is .Playlist]

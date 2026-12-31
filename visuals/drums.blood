@@ -47,7 +47,12 @@ pub struct Drums {
     priv marks: [u64; 3]
     priv next: u64
     /// Two poles for each edge of the places.
-    priv low: [f32; 12]
+    priv first: [f32; 4] = [0.0; 4]
+    priv second: [f32; 4] = [0.0; 4]
+    priv high: f32 = 0.0
+    priv high2: f32 = 0.0
+    priv sub: f32 = 0.0
+    priv sub2: f32 = 0.0
     priv sum: [f32; 4]
     priv samples: u64
     /// The power of each place lately (about 50 ms).
@@ -63,28 +68,29 @@ pub struct Drums {
 
 pub fn Drums.new() -> Drums {
     Drums {
-        kick: Drum {}, snare: Drum {}, hat: Drum {}, many: 0.0, thick: 0.0, marks: [0; 3], next: 0, low: [0.0; 12], sum: [0.0; 4], samples: 0, calm: [0.0; 4],
+        kick: Drum {}, snare: Drum {}, hat: Drum {}, many: 0.0, thick: 0.0, marks: [0; 3], next: 0, sum: [0.0; 4], samples: 0, calm: [0.0; 4],
         kick_look: Look {}, snare_look: Look {}, hat_look: Look {}, kick_top: 0.0, snare_top: 0.0, hat_top: 0.0,
     }
 }
 
-/// How far a one-pole filter with this edge goes in one sample.
-priv const EDGES: [f32; 6] = [0.0170, 0.0240, 0.0620, 0.3000, 0.5200, 0.0036]
-
 /// One sample, both sides together. `heard` counts it.
 @inline
 pub fn Drums.hear(mut d: Drums, x: f32, loud: f32, heard: u64) {
-    // Each edge twice, so that a place ends steeply enough.
-    let at: [f32; 6] = [0.0; 6]
-    for i in 0u64..6 {
-        d.low[i * 2] += (x - d.low[i * 2]) * EDGES[i]
-        d.low[i * 2 + 1] += (d.low[i * 2] - d.low[i * 2 + 1]) * EDGES[i]
-        at[i] = d.low[i * 2 + 1]
-    }
-    let deep = at[0] - at[5]
-    let body = at[2] - at[1]
-    let hiss = at[4] - at[3]
-    let top = x - d.low[8]
+    // Advance the first four edges in parallel. Each has two poles.
+    let edges = std.simd.f32x4.from_array([0.0170, 0.0240, 0.0620, 0.3000])
+    let a = std.simd.f32x4.from_array(d.first)
+    let b = std.simd.f32x4.from_array(d.second)
+    let first = a + (std.simd.f32x4.splat(x) - a) * edges
+    d.first = std.simd.f32x4.to_array(first)
+    d.second = std.simd.f32x4.to_array(b + (first - b) * edges)
+    d.high += (x - d.high) * 0.5200
+    d.high2 += (d.high - d.high2) * 0.5200
+    d.sub += (x - d.sub) * 0.0036
+    d.sub2 += (d.sub - d.sub2) * 0.0036
+    let deep = d.second[0] - d.sub2
+    let body = d.second[2] - d.second[1]
+    let hiss = d.high2 - d.second[3]
+    let top = x - d.high
     d.sum[0] += deep * deep
     d.sum[1] += body * body
     d.sum[2] += hiss * hiss

@@ -21,9 +21,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wctype.h>
+#include "artwork.h"
 
 // The same as in `build.sh`; `release.sh` makes sure of it.
-#define VERSION "0.3.3"
+#define VERSION "0.3.4"
 
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 float blood_ui_ui_scale(uint64_t host);
@@ -39,8 +40,9 @@ void vd_fit(void);
 static _Atomic uint64_t g_host = 0;
 #define ART_TIMER 0xB100E
 static void retry_art(void);
-static _Atomic bool g_visible = true, g_pulled = false, g_quitting;
+static _Atomic bool g_visible = true, g_active = true, g_pulled = false, g_quitting;
 static HWND g_window;
+static _Atomic uint64_t g_input;
 
 // Coalesce in the UI queue, on the receiving thread. A producer cannot say whether it has begun draining.
 void bl_wake(void) {
@@ -50,7 +52,12 @@ void bl_wake(void) {
 void bl_awake(void) {}
 void bl_quitting(void) { atomic_store(&g_quitting, true); }
 void bl_host(uint64_t host) { atomic_store(&g_host, host); }
-int32_t bl_visible(void) { return atomic_load(&g_visible); }
+int32_t bl_visible(void) {
+    if (!atomic_load(&g_visible)) return 0;
+    // A clock showing seconds only needs the faster tick around interaction.
+    uint64_t last = atomic_load_explicit(&g_input, memory_order_relaxed);
+    return atomic_load(&g_active) && GetTickCount64() - last < 5000 ? 1 : 2;
+}
 
 static wchar_t *wide(const uint8_t *p, size_t n) {
     int k = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)p, (int)n, NULL, 0) : 0;
@@ -58,6 +65,29 @@ static wchar_t *wide(const uint8_t *p, size_t n) {
     if (w && k) MultiByteToWideChar(CP_UTF8, 0, (const char *)p, (int)n, w, k);
     return w;
 }
+
+// The screen checks this handle at the normal hot-reload interval. Register
+// before the directory scan, and rearm before reading the changed files.
+uint64_t bl_watch_visuals(const uint8_t *p, size_t n) {
+    wchar_t *dir = wide(p, n);
+    if (!dir) return 0;
+    HANDLE h = FindFirstChangeNotificationW(dir, FALSE,
+        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
+    free(dir);
+    return h == INVALID_HANDLE_VALUE ? 0 : (uintptr_t)h;
+}
+
+int32_t bl_visuals_changed(uint64_t handle) {
+    HANDLE h = (HANDLE)(uintptr_t)handle;
+    DWORD status = WaitForSingleObject(h, 0);
+    if (status == WAIT_TIMEOUT) return 0;
+    return status == WAIT_OBJECT_0 && FindNextChangeNotification(h) ? 1 : -1;
+}
+
+void bl_unwatch_visuals(uint64_t handle) {
+    FindCloseChangeNotification((HANDLE)(uintptr_t)handle);
+}
+
 static uint64_t give(const wchar_t *s, uint8_t *out, size_t room) {
     int k = WideCharToMultiByte(CP_UTF8, 0, s, -1, NULL, 0, NULL, NULL);
     if (k <= 1 || (size_t)k > room) return 0; // the 0 at the end needs a place too
@@ -538,19 +568,8 @@ void bl_now(const uint8_t *name, size_t nn, const uint8_t *by, size_t bn, const 
 }
 
 void bl_art(const uint8_t *rgba, size_t n, uint32_t side) {
-    IStream *art = NULL;
-    if (side && n == (size_t)side * side * 4) {
-        BITMAPFILEHEADER f = { .bfType = 0x4D42, .bfSize = (DWORD)(54 + n), .bfOffBits = 54 };
-        BITMAPINFOHEADER i = { .biSize = 40, .biWidth = (LONG)side, .biHeight = -(LONG)side, .biPlanes = 1, .biBitCount = 32 };
-        uint8_t *b = malloc(54 + n);
-        if (b) {
-            memcpy(b, &f, 14);
-            memcpy(b + 14, &i, 40);
-            for (size_t k = 0; k < n; k += 4) { b[54 + k] = rgba[k + 2]; b[55 + k] = rgba[k + 1]; b[56 + k] = rgba[k]; b[57 + k] = 255; }
-            art = SHCreateMemStream(b, (UINT)(54 + n));
-            free(b);
-        }
-    }
+    IStream *art = artwork(rgba, n, side);
+    if (side && !art) return; // Keep the previous cover on failure. Side zero explicitly clears it.
     AcquireSRWLockExclusive(&g_art_lock);
     LET_GO(g_art);
     g_art = art;
@@ -652,6 +671,8 @@ void bl_links(void) {
 
 static LRESULT CALLBACK beside(HWND w, UINT m, WPARAM a, LPARAM b, UINT_PTR id, DWORD_PTR data) {
     (void)id; (void)data;
+    if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || (m >= WM_KEYFIRST && m <= WM_KEYLAST) || m == WM_ACTIVATE)
+        atomic_store_explicit(&g_input, GetTickCount64(), memory_order_relaxed);
     if (m == WM_COPYDATA) {
         const COPYDATASTRUCT *c = (const COPYDATASTRUCT *)b;
         if (c->dwData != LINK_MARK) return DefSubclassProc(w, m, a, b);
@@ -673,7 +694,11 @@ static LRESULT CALLBACK beside(HWND w, UINT m, WPARAM a, LPARAM b, UINT_PTR id, 
         if (id == THUMB_TOGGLE || id == THUMB_NEXT || id == THUMB_PREV) { say((int32_t)id, 0); return 0; }
     }
     if (m == WM_TIMER && a == ART_TIMER) { retry_now(); return 0; }
-    if (m == WM_ACTIVATE && LOWORD(a) != WA_INACTIVE && g_copies) say(41, 0);
+    if (m == WM_ACTIVATE) {
+        bool active = LOWORD(a) != WA_INACTIVE;
+        if (atomic_exchange(&g_active, active) != active) bl_wake();
+        if (active && g_copies) say(41, 0);
+    }
     if (m && m == g_taskbar_created) setup_taskbar(w, true);
     if (m == WM_SETTINGCHANGE && !a && b && wcscmp((const wchar_t *)b, L"ImmersiveColorSet") == 0) setup_taskbar(w, false);
     if (m == WM_NCDESTROY) {
@@ -701,6 +726,9 @@ int32_t bl_setup(uint64_t host) {
     atomic_store(&g_host, host);
     g_window = ui_win_hwnd_for_host(host);
     if (!g_window) return 0;
+    // A window shown without activation might never receive an initial focus event.
+    atomic_store(&g_input, GetTickCount64());
+    atomic_store(&g_active, GetForegroundWindow() == g_window);
     SetWindowSubclass(g_window, beside, 1, 0);
     SetTimer(g_window, REST_TIMER, REST_AFTER, NULL);
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarButtonCreated");

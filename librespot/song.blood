@@ -57,6 +57,8 @@ pub struct Song {
     priv skip: u64
     priv at: u64
     priv ahead: u64
+    /// While reading just the headers, prefetch here instead of along the skipped part of the song.
+    priv after_head: u64 = 0
     priv failures: u64
     /// After a failure, when the next load may start.
     priv calm_until: u64
@@ -64,6 +66,8 @@ pub struct Song {
     // The file on the disk, sealed as it came: a mark for each piece that is there, and the load that fetches the rest.
     priv disk: u64
     priv marks: Vec<u64>
+    priv cached: u64 = 0
+    priv stalled: Option<(u64, u64)> = .None
     /// Whether anybody has read from it yet.
     priv begun: bool
     priv fill: Option<Load>
@@ -89,10 +93,11 @@ priv struct Opened {
 /// Opens a song: its facts, a file, the key, the address and the first bytes. If this account may not play it
 /// but Spotify names the same recording elsewhere, that one is taken. One that was open before in this session needs no
 /// network if `Disk` has it, and one from an earlier run only its key.
-pub fn Session.song(mut s: Session, uri: Uri, quality: Quality = .High) -> Song needs { World } fails { Error } {
+/// With streaming, check the rest of a cached song as it is read. The reader can renew a missing part.
+pub fn Session.song(mut s: Session, uri: Uri, quality: Quality = .High, streaming: bool = false) -> Song needs { World } fails { Error } {
     let which = s.opened.find_index({ o => o.uri == uri && o.quality == quality })
-    let o = if which is .Some(i) { s.opened[i].clone() } else { facts_of(s, uri, quality) ?? find_song(mut s, uri, quality)? }
-    if which is .Some(_) { s.opened.retain { x => !(x.uri == uri && x.quality == quality) } }
+    let cached: Option<Opened> = if which is .Some(i) { (try s.opened.remove(i)).ok() } else { .None }
+    let o = if move cached is .Some(ready) { ready } else { facts_of(mut s, uri, quality) ?? find_song(mut s, uri, quality)? }
     let known = o.key is .Some(_)
     // The key goes with the song that was asked for, also when the file is another release's; librespot does so.
     // It comes while we look at the disk and ask for the address.
@@ -107,7 +112,7 @@ pub fn Session.song(mut s: Session, uri: Uri, quality: Quality = .High) -> Song 
         disk: 0, marks: [], begun: false, fill: .None, fill_bytes: [], fill_next: 0, fill_failures: 0,
     }
     try {
-        disk_find(mut song)
+        let checked = disk_find(mut song, streaming)
         if song.addresses.is_empty() && !song.is_whole() {
             try { song.addresses = song_addresses(mut s, song.file)? } catch { e => {
                 // What the disk has can be played all the same.
@@ -120,7 +125,7 @@ pub fn Session.song(mut s: Session, uri: Uri, quality: Quality = .High) -> Song 
         o.key = .Some(std.Redacted.new(key))
         premium_only(s)?
         if o.judged_for is .Some(c) && knows_account(s) && c != s.account.country { fail Error.Changed { what: "The country" } }
-        song_begin(mut song)?
+        song_begin(mut song, move checked)?
         step(s, "the song's first bytes")
     } catch { e => {
         song.close()
@@ -128,7 +133,7 @@ pub fn Session.song(mut s: Session, uri: Uri, quality: Quality = .High) -> Song 
             // Other songs play here; so all is asked anew.
             Journal.note("the account is in another country now")
             s.opened.push(find_song(mut s, uri, quality)?)
-            return s.song(uri, quality)?
+            return s.song(uri, quality, streaming)?
         }
         fail e
     } }
@@ -223,8 +228,9 @@ priv fn address_end(url: str) -> Option<u64> {
 }
 
 /// Loads the first bytes, which also tell the size, and looks whether the key was right.
-priv fn song_begin(mut g: Song) needs { Web, Disk, Journal, std.sys.Clock } fails { Error } {
+priv fn song_begin(mut g: Song, move checked: Vec<u8> = []) needs { Web, Disk, Journal, std.sys.Clock } fails { Error } {
     let doing = "loading the song"
+    if !checked.is_empty() { use_piece(mut g, 0, move checked); return song_head(mut g)? }
     if has_mark(g, 0) && disk_take(mut g, 0) { return song_head(mut g)? }
     let until = std.sys.Clock.now() + START_MOST
     let last: Error = .Network { doing: doing.clone(), why: "no server had it" }
@@ -258,10 +264,11 @@ priv fn song_begin(mut g: Song) needs { Web, Disk, Journal, std.sys.Clock } fail
     if g.size == 0 { fail last }
     while ready_from(g, 0) < OWN_HEADER + 4 {
         song_take_in(mut g)?
+        if ready_from(g, 0) >= OWN_HEADER + 4 { break }
         // A few bytes and then silence, again and again, would keep it here for ever.
         if std.sys.Clock.now() > until { fail .Network { doing: doing.clone(), why: "it came to a stop" } }
         // Only after a failure: a song that is just opened ahead costs no more than its first load.
-        if g.loads.is_empty() && ready_from(g, 0) < OWN_HEADER + 4 { song_ask(mut g)? }
+        if g.loads.is_empty() { song_ask(mut g)? }
         g.wait(1000)
     }
     song_head(mut g)?
@@ -313,6 +320,16 @@ priv fn ready_from(g: Song, at: u64) -> u64 {
 
 /// Notes that these bytes came. `have` stays in order, and its spans apart.
 priv fn note_span(mut have: Vec<Span>, from: u64, to: u64) {
+    // The common case is extending one range, often a few KiB at a time.
+    // Merge in place unless that would touch the following range too.
+    for i in 0..have.len() {
+        if have[i].to < from { continue }
+        if have[i].from <= from && (i + 1 == have.len() || to < have[i + 1].from) {
+            have[i].to = std.num.max(have[i].to, to)
+            return
+        }
+        break
+    }
     let out: Vec<Span> = []
     let s = Span { from, to }
     let placed = false
@@ -335,6 +352,12 @@ priv fn note_span(mut have: Vec<Span>, from: u64, to: u64) {
 
 /// Takes a span out of `have`.
 priv fn forget_span(mut have: Vec<Span>, from: u64, to: u64) {
+    for i in 0..have.len() {
+        if have[i].to <= from { continue }
+        if have[i].from >= to { return }
+        if from <= have[i].from && to < have[i].to { have[i].from = to; return }
+        break
+    }
     let out: Vec<Span> = []
     for h in have {
         if h.to <= from || h.from >= to {
@@ -377,15 +400,15 @@ priv fn tidy(mut g: Song) {
 }
 
 /// Takes in what came and starts what is missing next. Never waits.
-priv fn song_pump(mut g: Song) needs { Web, Disk, Journal, std.sys.Clock } fails { Error } {
+priv fn song_pump(mut g: Song, primed: bool) needs { Web, Disk, Journal, std.sys.Clock } fails { Error } {
     song_take_in(mut g)?
-    song_ask(mut g)?
+    song_ask(mut g, primed)?
 }
 
 priv fn song_take_in(mut g: Song) needs { Web, Disk, Journal, std.sys.Clock } fails { Error } {
     if g.broken is .Some(e) { fail e.clone() }
-    let still: Vec<Load> = []
     let trouble: Option<Error> = .None
+    let keep: u64 = 0
     for i in 0..g.loads.len() {
         let l = g.loads[i]
         let going = Web.going(l.h)
@@ -395,6 +418,14 @@ priv fn song_take_in(mut g: Song) needs { Web, Disk, Journal, std.sys.Clock } fa
             let n = Web.take(l.h, mut fresh, l.to - l.from - l.got)
             if n > 0 {
                 let at = l.from + l.got
+                // Whole pieces arrive ready to store. The partial ends still go through
+                // keep_from_memory when both halves are available.
+                if g.disk != 0 && (at + PIECE - 1) / PIECE < (at + n) / PIECE && !(Disk.state(g.disk) is .Shut) {
+                    for k in (at + PIECE - 1) / PIECE..(at + n) / PIECE {
+                        let offset = k * PIECE - at
+                        if !has_mark(g, k) { disk_keep(mut g, k, fresh[offset..offset + PIECE]) }
+                    }
+                }
                 g.cipher.apply(at, mut fresh)
                 keep_bytes(mut g, at, fresh)
                 l.got += n
@@ -402,7 +433,7 @@ priv fn song_take_in(mut g: Song) needs { Web, Disk, Journal, std.sys.Clock } fa
             }
         }
         if l.from + l.got == l.to || (going is .Running && (status == 0 || status == 206)) {
-            if l.from + l.got < l.to { still.push(l) } else { Web.drop(l.h) }
+            if l.from + l.got < l.to { g.loads[keep] = l; keep += 1 } else { Web.drop(l.h) }
             continue
         }
         let e: Error = if status != 0 && status != 206 { .Http { doing: "loading the song", status } }
@@ -411,7 +442,7 @@ priv fn song_take_in(mut g: Song) needs { Web, Disk, Journal, std.sys.Clock } fa
         Journal.note("${plain_address(g.addresses[0])} from byte ${l.from + l.got}: ${e.message()}")
         trouble = .Some(e)
     }
-    g.loads = still
+    g.loads.truncate(keep)
     if trouble is .Some(e) {
         g.failures += 1
         let hopeless = is_dead(e) && g.addresses.len() < 2
@@ -426,16 +457,26 @@ priv fn song_take_in(mut g: Song) needs { Web, Disk, Journal, std.sys.Clock } fa
 }
 
 /// Starts what is missing next.
-priv fn song_ask(mut g: Song) needs { Web, std.sys.Clock } fails { Error } {
+priv fn song_ask(mut g: Song, primed: bool = false) needs { Web, std.sys.Clock } fails { Error } {
     if g.broken is .Some(e) { fail e.clone() }
     if std.sys.Clock.now() < g.calm_until { return }
     let size = g.size
     let want = g.at
-    let limit = std.num.min(g.at + std.num.min(g.ahead, size), size)
+    if g.after_head != 0 && (g.buffered() > 0 || g.loads.any({ l => l.from <= g.at && l.to > g.at })) {
+        want = g.after_head
+    }
+    // A paused restore needs only the pages required to prime the speaker.
+    let limit = std.num.min(want + (if primed || g.after_head != 0 { 1 } else { std.num.min(g.ahead, size) }), size)
     while g.loads.len() < 2 {
+        // A just-started stream needs the first page before speculative reads compete with it.
+        // The range for a seek can begin as soon as its offset is known.
+        if g.after_head == 0 && g.loads.len() == 1 {
+            let l = g.loads[0]
+            if l.from <= g.at && g.at < l.to && g.at - l.from < 32768 && l.from + l.got < l.to { break }
+        }
         // The first byte that is neither here nor on its way.
         let moved = true
-        while moved {
+        while moved && want < limit {
             let before = want
             want = ready_from(g, want)
             for l in g.loads { if l.from <= want && want < l.to { want = l.to } }
@@ -444,10 +485,19 @@ priv fn song_ask(mut g: Song) needs { Web, std.sys.Clock } fails { Error } {
             moved = want != before
         }
         if want >= limit { break }
-        let to = std.num.min(want + LOAD_MOST, size)
+        let most = if primed { 131_072 } else { LOAD_MOST }
+        let to = std.num.min(want + most, size)
+        // A quiet prefetch may still be writing this range to disk. Let it finish while
+        // we have enough to play. For a seek or a nearly empty buffer, always take priority.
+        if g.fill is .Some(back) {
+            if back.from > want { to = std.num.min(to, back.from) }
+            else if want < back.to && want >= g.at + 65536 && g.after_head == 0 { break }
+        }
         for s in g.have { if s.from > want { to = std.num.min(to, s.from) } }
         for l in g.loads { if l.from > want { to = std.num.min(to, l.from) } }
         for i in want / PIECE + 1..(to + PIECE - 1) / PIECE { if has_mark(g, i) { to = std.num.min(to, i * PIECE) } }
+        // Don't leave a fraction of the last disk piece to be requested all over again.
+        if to - want == most && most > PIECE && to < size { to -= to % PIECE }
         if g.addresses.is_empty() {
             let e: Error = .Network { doing: "loading the song", why: "its address must be asked for again" }
             g.broken = .Some(e.clone())
@@ -491,18 +541,23 @@ pub fn Song.held(g: Song) -> u64 {
 
 /// Fills `out` with the next Ogg bytes as far as they are there, and keeps the loading going. Never waits.
 /// An error stays until `Session.renew`; the place is kept.
-pub fn Song.read(mut g: Song, mut out: [u8]) -> Read needs { Web, Disk, Journal, std.sys.Clock } fails { Error } {
+pub fn Song.read(mut g: Song, mut out: [u8], primed: bool = false) -> Read needs { Web, Disk, Journal, std.sys.Clock } fails { Error } {
     if g.at >= g.size { return .End }
     g.begun = true
     // What the disk has needs no network.
     let taken: u64 = 0
     let want = ready_from(g, g.at)
-    while taken < 2 && want < std.num.min(g.at + DISK_AHEAD, g.size) && has_mark(g, want / PIECE) && disk_take(mut g, want / PIECE) {
+    let cap = if g.after_head != 0 { std.num.min(out.len(), DISK_AHEAD) } else if std.os.target() is .Windows { DISK_AHEAD } else { std.num.min(DISK_AHEAD, std.num.max(out.len(), PIECE)) }
+    while taken < 2 && want < std.num.min(g.at + cap, g.size) && has_mark(g, want / PIECE) {
+        let i = want / PIECE
+        // A slow cache read must not stop the feeder while we still have music.
+        if want > g.at && !Disk.prepare(g.disk, piece_place(g, i), piece_len(g, i)) { break }
+        if !disk_take(mut g, i) { break }
         taken += 1
         want = ready_from(g, want)
     }
-    if g.broken is .None { song_pump(mut g) ?? () }
-    let _ = song_fill(mut g)
+    if g.broken is .None && (!g.loads.is_empty() || !g.is_whole()) { song_pump(mut g, primed) ?? () }
+    if !primed && g.after_head == 0 { let _ = song_fill(mut g) }
     let n = std.num.min(ready_from(g, g.at) - g.at, out.len())
     // What is there is still good when the network is not.
     if n == 0 {
@@ -522,13 +577,20 @@ pub fn Song.read(mut g: Song, mut out: [u8]) -> Read needs { Web, Disk, Journal,
 }
 
 /// Goes to a byte of the Ogg stream, whether it is loaded or not. Loads that no longer help are ended.
-pub fn Song.seek(mut g: Song, to: u64) needs { Web } {
+/// When starting cold, supply the byte expected after the decoder reads the headers.
+pub fn Song.seek(mut g: Song, to: u64, after_head: u64 = 0) needs { Web } {
+    g.stalled = .None
     g.at = std.num.min(to, g.len()) + g.skip
-    let keep: Vec<Load> = []
-    for l in g.loads {
-        if l.to > g.at && l.from < g.at + LOAD_MOST { keep.push(l) } else { Web.drop(l.h) }
+    g.after_head = if to == 0 && after_head > 0 { std.num.min(after_head, g.len()) + g.skip } else { 0 }
+    let keep: u64 = 0
+    for i in 0..g.loads.len() {
+        let l = g.loads[i]
+        // A damaged header can be the only hole in an otherwise local track.
+        // It costs no bandwidth to the seek and can finish without a second GET.
+        let header = l.from == 0 && l.to == FIRST_LOAD && g.cached + FIRST_LOAD >= g.size
+        if header || (l.to > g.at && l.from < g.at + LOAD_MOST) { g.loads[keep] = l; keep += 1 } else { Web.drop(l.h) }
     }
-    g.loads = keep
+    g.loads.truncate(keep)
     tidy(mut g)
 }
 
@@ -544,19 +606,60 @@ pub fn Song.read_ahead(mut g: Song, bytes: u64) { g.ahead = bytes }
 /// Has the rest of the song fetched to the disk, bit by bit and only while nobody else asks Spotify for anything: all of
 /// it once it is read, before that its first megabyte. Never waits. Answers in how many milliseconds it wants to be called
 /// again, 0 for never: there is nothing left to do, or no disk.
-pub fn Song.tend(mut g: Song) -> u64 needs { Web, Disk, Journal, std.sys.Clock } {
+/// A restored, unplayed track only drains ranges that were already requested.
+/// The first Play makes the player tend it again and enables background caching.
+pub fn Song.tend(mut g: Song, primed: bool = false) -> u64 needs { Web, Disk, Journal, std.sys.Clock } {
     // Also of the reader's loads: while it is paused nobody else does.
     if g.broken is .None && !g.loads.is_empty() { song_take_in(mut g) ?? () }
+    if g.after_head != 0 { return 50 }
+    // While the restored track is still paused, the decoder can stop asking
+    // for bytes as soon as the speaker fills. Finish the local reserve now.
+    if primed && std.os.target() is .Windows && g.waiting_for_cache() { return 18 }
+    if primed && g.fill is .None { return if g.loads.is_empty() { 0 } else { 100 } }
     song_fill(mut g)
 }
 
 /// How many bytes of it are on the disk, and whether that is all of it.
-pub fn Song.kept(g: Song) -> u64 {
-    let n: u64 = 0
-    for i in 0..g.marks.len() { if has_mark(g, i) { n += piece_len(g, i) } }
-    n
-}
+pub fn Song.kept(g: Song) -> u64 { g.cached }
 pub fn Song.is_whole(g: Song) -> bool { g.size > 0 && g.kept() == g.size }
+
+/// Complete only the next local pieces needed to ride out a slow cache read.
+/// Check at most two pieces ahead, without starting a network request. A
+/// missing or invalid piece follows the normal recovery path in Song.read.
+pub fn Song.waiting_for_cache(mut g: Song) -> bool needs { Disk, Journal, std.sys.Clock } {
+    if g.disk == 0 || !g.begun || g.at >= g.size || g.after_head != 0 || !g.loads.is_empty() || g.track.ms == 0 { return false }
+    let reserve = std.num.min(DISK_AHEAD, g.size * 2100 / g.track.ms)
+    for _ in 0u64..2 {
+        let next = ready_from(g, g.at)
+        if next >= g.size || next <= g.at || next - g.at >= reserve { return false }
+        let i = next / PIECE
+        if !has_mark(g, i) { return false }
+        if !Disk.prepare(g.disk, piece_place(g, i), piece_len(g, i)) {
+            let now = std.sys.Clock.now()
+            let since = if g.stalled is .Some((piece, t)) && piece == i { t } else { now }
+            g.stalled = .Some((i, since))
+            // Buffered bytes can play while the read completes. Leave some
+            // margin for variable bitrate and never poll an idle track forever.
+            let buffered = (next - g.at) * g.track.ms / g.size
+            let wait = 1900 - std.num.min(1900, buffered * 88 / 100)
+            return now - since < wait * 1_000_000
+        }
+        g.stalled = .None
+        if !disk_take(mut g, i) { return false }
+    }
+    false
+}
+
+/// Waits only for a load covering the reader. False when the inbox should be waited on instead.
+pub fn Song.wait_for_bytes(g: Song, ms: u32) -> bool needs { Web } {
+    for l in g.loads {
+        if l.from + l.got <= g.at && g.at < l.to {
+            Web.wait(l.h, ms)
+            return true
+        }
+    }
+    false
+}
 
 /// Waits until more has come, at most `ms`.
 pub fn Song.wait(g: Song, ms: u32) needs { Web, std.sys.Clock } {
@@ -576,5 +679,6 @@ pub fn Song.close(mut g: Song) needs { Web, Disk } {
     if g.disk != 0 { Disk.close(g.disk) }
     g.disk = 0
     g.marks = []
+    g.cached = 0
     g.broken = .Some(.Network { doing: "reading a song", why: "it was closed" })
 }

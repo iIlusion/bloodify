@@ -55,22 +55,32 @@ static uint64_t now_ns(void) {
     return (uint64_t)(t.QuadPart / f.QuadPart) * 1000000000ull + (uint64_t)(t.QuadPart % f.QuadPart) * 1000000000ull / (uint64_t)f.QuadPart;
 }
 
+static void put(float *restrict to, const float *restrict in, size_t samples, bool hushed) {
+    if (!hushed) memcpy(to, in, samples * sizeof *in);
+    else for (size_t i = 0; i < samples; i++) to[i] = in[i] * (1 / HUSH);
+}
+
 static void add(struct sm_tap *t, const float *in, uint64_t n) {
     uint64_t written = atomic_load_explicit(&t->written, memory_order_relaxed);
-    float most = 0;
+    bool sounded = false;
     // Before the ring is asked for room: whether there is sound must be known when nobody reads, too.
-    for (uint64_t i = 0; i < 2 * n; i++) most = fmaxf(most, fabsf(in[i]));
-    if (most > 0) atomic_store_explicit(&t->sounded, now_ns(), memory_order_relaxed);
-    // Louder than full by far: this is the sound as it is.
-    if (t->hushed ? most / HUSH >= 4 : most > 0) t->stray = true;
-    float gain = t->hushed && !t->stray ? 1 / HUSH : 1;
+    for (uint64_t i = 0; i < 2 * n; i++) {
+        float x = fabsf(in[i]);
+        if (x > 0) {
+            sounded = true;
+            // Louder than full by far: use the whole block as it is.
+            if (!t->hushed || t->stray || x >= 4 * HUSH) { t->stray = true; break; }
+        }
+    }
+    if (sounded) atomic_store_explicit(&t->sounded, now_ns(), memory_order_relaxed);
     uint64_t room = RING - (written - atomic_load_explicit(&t->read, memory_order_acquire));
     if (n > room) n = room; // nobody reads: what comes too late is lost
-    for (uint64_t i = 0; i < n; i++) {
-        float *to = t->ring + 2 * ((written + i) % RING);
-        to[0] = in[2 * i] * gain;
-        to[1] = in[2 * i + 1] * gain;
-    }
+    if (!n) return;
+    size_t slot = written % RING, piece = RING - slot;
+    if (piece > n) piece = n;
+    bool hushed = t->hushed && !t->stray;
+    put(t->ring + 2 * slot, in, 2 * piece, hushed);
+    if (piece < n) put(t->ring, in + 2 * piece, 2 * (n - piece), hushed);
     atomic_store_explicit(&t->written, written + n, memory_order_release);
 }
 

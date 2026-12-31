@@ -4,7 +4,12 @@ namespace bloodify
 /// What every thread may call.
 pub shareable extern service MacAny {
     fn wake() = "bl_wake"
+    /// 0 hidden, 1 visible. Windows returns 2 for a visible but idle or inactive window.
     fn visible() -> i32 = "bl_visible"
+    /// Windows only. A zero handle means the directory must be polled.
+    fn watch_visuals(dir: [u8]) -> u64 = "bl_watch_visuals"
+    fn visuals_changed(handle: u64) -> i32 = "bl_visuals_changed"
+    fn unwatch_visuals(handle: u64) = "bl_unwatch_visuals"
     fn browse(url: [u8]) = "bl_browse"
     fn textures(w: u64, h: u64, mut out: [u64]) -> i32 = "bl_textures"
     fn texture_free(t: u64) = "bl_texture_free"

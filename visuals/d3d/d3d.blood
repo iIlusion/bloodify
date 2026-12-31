@@ -19,12 +19,14 @@ priv struct Tile { priv x: u64, priv y: u64, priv w: u64, priv h: u64 }
 pub shareable extern service Gpu {
     priv fn open(w: u64, h: u64, mut why: [u8], mut n: u64) -> u64 = "vd_open"
     priv fn resize(s: u64, w: u64, h: u64, mut why: [u8], mut n: u64) -> u64 = "vd_resize"
-    priv fn look(s: u64, hlsl: [u8], mut why: [u8], mut n: u64) -> i32 = "vd_look"
-    priv fn begin(s: u64, frame: [u8], params: [u8], heard: [f32]) = "vd_begin"
-    priv fn piece(s: u64, count: u64, x: u64, y: u64, w: u64, h: u64) -> f64 = "vd_piece"
-    priv fn show(s: u64, count: u64, blurs: i32, sheet: u64) -> f64 = "vd_show"
+    priv fn look(s: u64, hlsl: [u8], floats: u64, bytes: u64, feedback: i32, mut why: [u8], mut n: u64) -> i32 = "vd_look"
+    priv fn begin(s: u64, frame: [f32], params: [u8], heard: [f32]) -> i32 = "vd_begin"
+    priv fn piece(s: u64, x: u64, y: u64, w: u64, h: u64) -> f64 = "vd_piece"
+    priv fn show(s: u64, count: u64, blurs: i32, sheet: u64, whole_limit: f64, mut part: f64) -> f64 = "vd_show"
     priv fn pixels(s: u64, mut out: [u8]) = "vd_pixels"
     priv fn close(s: u64) = "vd_close"
+    priv fn idle(s: u64) = "vd_idle"
+    priv fn suspend(s: u64, keep: i32) = "vd_suspend"
     priv fn sleep(ms: u32) = "Sleep"
     pub fn sheet(w: u64, h: u64) -> u64 = "vd_sheet_new"
     pub fn sheet_free(t: u64) = "vd_sheet_free"
@@ -46,8 +48,9 @@ pub struct Stage {
     priv handle: u64
     priv count: u64
     priv heard: Vec<f32>
+    priv floats: u64 = 0
     /// Whether it looks at the last picture blurred, which takes smaller copies of it.
-    priv blurs: bool
+    priv blurs: bool = false
     /// Seconds the GPU took for a pixel lately, 0 for a visual that has not drawn yet.
     priv each: f64
     /// The most GPU seconds one picture may take; past it `draw` fails.
@@ -59,10 +62,14 @@ pub struct Stage {
 /// Windows sleeps by the millisecond: less than half of one is no pause.
 priv fn nap(microseconds: u32) needs { Gpu } { if microseconds >= 500 { Gpu.sleep((microseconds + 500) / 1000) } }
 
-priv fn Stage.wear(s: Stage, v: visuals.Visual) needs { Gpu } fails { NoStage } {
+priv fn Stage.wear(mut s: Stage, v: visuals.Visual) needs { Gpu } fails { NoStage } {
     let b: [u8; 1024] = [0; 1024]
     let n: u64 = 0
-    if Gpu.look(s.handle, v.hlsl(), mut b, mut n) == 0 { fail NoStage { why: std.text.from_utf8_lossy(b[0..n]) } }
+    let floats = v.audio_floats()
+    if Gpu.look(s.handle, v.hlsl(), floats, v.uniform_bytes(), if v.keeps() { 1 } else { 0 }, mut b, mut n) == 0 { fail NoStage { why: std.text.from_utf8_lossy(b[0..n]) } }
+    if floats < s.floats { s.heard = [] }
+    s.floats = floats
+    s.blurs = v.blurs()
 }
 
 /// A place to draw `v` at `width` x `height`, with a black picture behind it; under a window the last one that was there.
@@ -72,7 +79,7 @@ pub fn Stage.open(v: visuals.Visual, width: u64, height: u64) -> Stage needs { G
     let n: u64 = 0
     let handle = Gpu.open(width, height, mut b, mut n)
     if handle == 0 { fail NoStage { why: std.text.from_utf8_lossy(b[0..n]) } }
-    let s = Stage { width, height, under: Gpu.is_under(handle) == 1, handle, count: 0, heard: [], blurs: v.blurs(), each: 0.0, limit: 0.25, gentle: false }
+    let s = Stage { width, height, under: Gpu.is_under(handle) == 1, handle, count: 0, heard: [], each: 0.0, limit: 0.25, gentle: false }
     try { s.wear(v)? } catch { e => {
         Gpu.close(handle)
         fail e
@@ -99,13 +106,12 @@ pub fn Stage.resize(mut s: Stage, v: visuals.Visual, width: u64, height: u64) ne
 /// Another visual on the same stage; the last picture stays, so one melts into the other.
 pub fn Stage.change(mut s: Stage, v: visuals.Visual) needs { Gpu } fails { NoStage } {
     s.wear(v)?
-    s.blurs = v.blurs()
     s.each = 0.0
 }
 
 /// Draws the piece `t` of the next picture and waits. Answers the seconds the GPU took.
 priv fn Stage.piece(mut s: Stage, t: Tile) -> f64 needs { Gpu } fails { NoStage } {
-    let took = Gpu.piece(s.handle, s.count, t.x, t.y, t.w, t.h)
+    let took = Gpu.piece(s.handle, t.x, t.y, t.w, t.h)
     if took < 0.0 { fail NoStage { why: "the GPU went away" } }
     if took > TOO_LONG { fail s.too_slow(took / (t.w * t.h).to_f64()) }
     took
@@ -149,15 +155,15 @@ priv fn Stage.try_out(mut s: Stage) needs { Gpu } fails { NoStage } {
 /// took. With `target`, a sheet of the size of the stage, it is written there too. A visual which
 /// would take longer than `limit` fails with a reason, and is not drawn.
 pub fn Stage.draw(mut s: Stage, ear: visuals.Ear, params: [u8], time: f32, target: Option<Thing>) -> f64 needs { Gpu } fails { NoStage } {
-    ear.pack(mut s.heard)
-    Gpu.begin(s.handle, visuals.pack_frame(s.width, s.height, time, s.count, ear.past_part()), params, s.heard)
+    ear.pack(mut s.heard, s.floats)
+    let ready = Gpu.begin(s.handle, visuals.frame_values(s.width, s.height, time, s.count, ear.past_part()), params, s.heard)
+    if ready == 0 { fail NoStage { why: "The parameters do not fit the current visual" } }
+    if ready < 0 { fail NoStage { why: "Direct3D cannot restore the picture buffer" } }
     let area = (s.width * s.height).to_f64()
     if s.each == 0.0 || s.each * area > s.limit { s.try_out()? }
     let took: f64 = 0.0
-    if s.each * area <= WHOLE {
-        took = s.piece(Tile { x: 0, y: 0, w: s.width, h: s.height })?
-        s.each = std.f64.max(took / area, s.each * 0.9)
-    } else {
+    let whole = s.each * area <= WHOLE
+    if !whole {
         let y: u64 = 0
         while y < s.height {
             if s.each * area > s.limit || took > s.limit { fail s.too_slow(s.each) }
@@ -180,8 +186,13 @@ pub fn Stage.draw(mut s: Stage, ear: visuals.Ear, params: [u8], time: f32, targe
         }
     }
 
-    let shown = Gpu.show(s.handle, s.count, if s.blurs { 1 } else { 0 }, if target is .Some(t) { t.raw } else { 0 })
+    let part: f64 = 0.0
+    let shown = Gpu.show(s.handle, s.count, if s.blurs { 1 } else { 0 }, if target is .Some(t) { t.raw } else { 0 }, if whole { TOO_LONG } else { 0.0 }, mut part)
     if shown < 0.0 { fail NoStage { why: "the GPU went away" } }
+    if whole {
+        if part > TOO_LONG { fail s.too_slow(part / area) }
+        s.each = std.f64.max(part / area, s.each * 0.9)
+    }
     s.count += 1
     took += shown
     if s.gentle { nap(std.num.clamp((took * 500000.0).to_u32(), 100, 50000)) }
@@ -200,3 +211,11 @@ pub fn Stage.pixels(s: Stage, mut out: Vec<u8>) needs { Gpu } {
 
 /// Lets go of everything. The stage draws no more after this.
 pub fn Stage.close(move s: Stage) needs { Gpu } { Gpu.close(s.handle) }
+
+/// Let the driver shed unused buffers after a pause. The last image stays intact.
+pub fn Stage.idle(s: Stage) needs { Gpu } { Gpu.idle(s.handle) }
+
+/// Release the device, optionally remembering feedback for the next stage on this thread.
+pub fn Stage.suspend(move s: Stage, keep: bool) needs { Gpu } {
+    Gpu.suspend(s.handle, if keep && s.count > 0 { 1 } else { 0 })
+}

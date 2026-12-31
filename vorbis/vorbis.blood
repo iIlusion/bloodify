@@ -84,6 +84,7 @@ pub struct Decoder {
     /// The frame that `next` gives next, counted by the stream; it is negative while frames before the start are cut.
     priv place: i64 = 0
     priv known: bool = false
+    priv uncertain: bool = false
     /// Nothing of this stream has been placed yet: the only time a granule may cut the start.
     priv fresh: bool = false
     /// Frames from here on are cut.
@@ -148,15 +149,78 @@ pub fn Decoder.resync(mut d: Decoder) {
 /// Cuts every frame before this one, so that the next samples begin with it exactly. It must lie ahead.
 pub fn Decoder.skip_to(mut d: Decoder, frame: u64) { d.wanted = std.num.min(frame, 1u64 << 62) }
 
+/// A time seek in a single stream. The byte estimate can be on either side of the wanted frame.
+pub struct Seek {
+    priv frame: u64 = 0
+    pub offset: u64 = 0
+    priv retries: u64 = 0
+}
+
+/// Allow about a second of data before the estimate, with bounded overlap for
+/// small and large pages. Near the beginning read straight through.
+pub fn Seek.near(frame: u64, estimate: u64, rate: u64 = 44_100) -> Seek {
+    if frame == 0 || estimate <= 98_304 { return Seek { frame } }
+    let second = estimate.to_f64() * rate.to_f64() / frame.to_f64()
+    let before = std.f64.clamp(second, 26_624.0, 65_536.0).to_u64()
+    Seek { frame, offset: estimate - before }
+}
+
+/// Where to read next. A fresh decoder must see the headers before it can jump.
+pub fn Seek.start(j: Seek, mut d: Decoder) -> u64 {
+    d.resync()
+    d.skip_to(j.frame)
+    if d.stage is .Playing { j.offset } else { 0 }
+}
+
+/// After a step, given the file size and the byte that would be fed next, should the reader jump?
+/// If so discard this step's output and continue from the returned byte, with the same decoder.
+pub fn Seek.redirect(mut j: Seek, mut d: Decoder, step: Step, size: u64, next: u64) -> Option<u64> {
+    if j.offset == 0 { return .None }
+    if step is .Started { return .Some(j.start(mut d)) }
+    let at = j.offset
+    if step is .NeedMore {
+        // When the early part has a much higher bitrate, the estimate may be many MB short.
+        // Only spend another round trip if the page we reached predicts a large gain.
+        if j.retries != 0 || !d.known || d.granule <= 0 || d.granule.to_u64() >= j.frame { return .None }
+        let used = next - std.num.min(next, d.inbox.len() - d.inbox_at)
+        at = std.num.min(size.to_f64(), used.to_f64() * j.frame.to_f64() / d.granule.to_f64()).to_u64()
+        if at <= next || at - next <= 131_072 { return .None }
+    } else if step is .Frames(n) {
+        let first = std.num.max(d.position() ?? n, n) - n
+        if !d.uncertain && first == j.frame {
+            j.offset = 0
+            return .None
+        }
+        if first > j.frame {
+            // Overshot. Allow for a quiet intro by looking at the bitrate of this page, too.
+            let rate = at.to_f64() / first.to_f64()
+            if !d.last_page && d.granule > first.to_i64() + 1024 {
+                rate = std.num.max(rate, d.store.len().to_f64() / (d.granule.to_u64() - first).to_f64())
+            }
+            let back = std.num.min(at.to_f64(), rate * (first - j.frame).to_f64()).to_u64()
+            at -= back
+        }
+    } else if d.in_order && d.last_page && d.granule >= 0 && d.granule.to_u64() <= j.frame {
+        // The target is at or beyond the actual end of the song.
+        j.offset = 0
+        return .None
+    }
+    // A truncated file, an isolated last page, or a poor estimate: always make progress.
+    j.retries += 1
+    let overlap = if j.retries == 1 { 40_960u64 } else { 65_536 }
+    j.offset = if j.retries <= 3 && at > overlap { at - overlap } else { 0 }
+    .Some(j.start(mut d))
+}
+
 /// Takes the next step and adds its samples to the end of `out`: full scale 1.0, channels side by side in the order
 /// of the Vorbis specification. After a failure the decoder looks for the next stream, so calling on is safe.
 pub fn Decoder.next(mut d: Decoder, mut out: Vec<f32>) -> Step fails { Error } {
     loop {
         if d.turn < d.ends.len() {
-            let from = d.used
-            let to = d.ends[d.turn]
             let before = d.stage is .Playing
             if before && !d.placed { place_page(mut d) }
+            let from = d.used
+            let to = d.ends[d.turn]
             d.turn += 1
             d.used = to
             if before {
@@ -339,6 +403,18 @@ priv fn give_up(mut d: Decoder) {
 /// first bits say how many frames it gives, so the place of the first one follows.
 priv fn place_page(mut d: Decoder) {
     d.placed = true
+    d.uncertain = d.last_page && !d.known && !d.fresh
+    // The previous block is enough to overlap with the next page. Decode only that block
+    // on pages that end before the seek target, keeping the granule for a trimmed final page.
+    if d.wanted > 0 && d.granule >= 0 && d.granule.to_u64() <= d.wanted && !d.last_page && d.turn + 1 < d.ends.len() {
+        d.turn = d.ends.len() - 1
+        d.used = d.ends[d.turn - 1]
+        d.work[0].last = 0
+        d.place = d.granule
+        d.known = true
+        d.fresh = false
+        return
+    }
     let last = d.work[0].last
     let total: i64 = 0
     let opening: i64 = 0

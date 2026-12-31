@@ -16,14 +16,11 @@ priv struct Work {
     /// Per channel: whether its residue is coded.
     coded: Vec<bool>
     live: Vec<bool>
-    /// Per channel: its spectrum, and the sound made of it.
+    /// A channel's spectrum, reused for its overlap once the transform has read it.
     lines: Vec<Vec<f32>>
-    sound: Vec<Vec<f32>>
-    woven: Vec<f32>
     kinds: Vec<u8> = []
     turned: Vec<f32>
-    room: Room
-    /// The block's frames, channels side by side.
+    /// Reused in order for interleaved residues, transform scratch and PCM output.
     frames: Vec<f32>
 }
 
@@ -39,10 +36,7 @@ priv fn new_work(channels: u64, long: u64) -> Work {
         coded: Vec.filled(channels, false),
         live: Vec.filled(channels, false),
         lines: many(channels, long),
-        woven: Vec.filled(channels * long, 0.0),
         turned: Vec.filled(long, 0.0),
-        room: new_room(long),
-        sound: many(channels, long),
         frames: Vec.filled(channels * long, 0.0),
     }
 }
@@ -76,30 +70,32 @@ priv fn decode_block(s: Setup, mut w: Work, data: [u8], from: u64, to: u64) -> O
     for c in 0..s.channels {
         let live = w.sounding[c] && reach > 0
         if live {
-            turn(s.turns[mode.long], w.lines[c][0..half], mut w.room, mut w.turned[0..half])
-        } else {
+            turn(s.turns[mode.long], w.lines[c][0..half], mut w.frames[0..half], mut w.turned[0..half])
+        } else if !w.quiet[c] {
             silence(mut w.turned[0..half])
         }
         if live || !w.quiet[c] {
             if frames > 0 {
                 let last = w.last / 2
-                overlap(w.tails[c][0..last], w.turned[half / 2..half], s.windows[window], mut w.sound[c][0..frames])
-                make_finite(mut w.sound[c][0..frames])
+                overlap(w.tails[c][0..last], w.turned[half / 2..half], s.windows[window], mut w.lines[c][0..frames])
             }
             std.slice.copy_from(mut w.tails[c][0..half / 2], w.turned[0..half / 2])
         } else {
-            silence(mut w.sound[c][0..frames])
+            silence(mut w.lines[c][0..frames])
             silence(mut w.tails[c][0..half / 2])
         }
         w.quiet[c] = !live
     }
     if s.channels == 2 {
-        weave(w.sound[0][0..frames], w.sound[1][0..frames], mut w.frames[0..2 * frames])
+        weave(w.lines[0][0..frames], w.lines[1][0..frames], mut w.frames[0..2 * frames])
+    } else if s.channels == 1 {
+        std.slice.copy_from(mut w.frames[0..frames], w.lines[0][0..frames])
     } else {
         for c in 0..s.channels {
-            for i in 0..frames { w.frames[i * s.channels + c] = w.sound[c][i] }
+            for i in 0..frames { w.frames[i * s.channels + c] = w.lines[c][i] }
         }
     }
+    make_finite(mut w.frames[0..s.channels * frames])
     w.last = half
     .Some(frames)
 }
@@ -119,7 +115,6 @@ priv fn read_spectrum(s: Setup, mut w: Work, mode: Mode, data: [u8], mut b: Bits
         }
         w.sounding[c] = sounds
         w.coded[c] = sounds
-        silence(mut w.lines[c][0..half])
     }
     for step in map.coupling {
         let either = w.coded[step.louder] || w.coded[step.angle]
@@ -128,7 +123,10 @@ priv fn read_spectrum(s: Setup, mut w: Work, mode: Mode, data: [u8], mut b: Bits
     }
     let reach: u64 = 0
     for group in 0..map.residues.len() {
-        reach = std.num.max(reach, read_group(s, mut w, map, group, half, data, mut b))
+        let end = read_group(s, mut w, map, group, half, data, mut b)
+        // The group overwrites the low lines. Clear just the rest before undoing the coupling.
+        for c in map.members[group] { silence(mut w.lines[c][end..half]) }
+        reach = std.num.max(reach, end)
     }
     let i = map.coupling.len()
     while i > 0 {
@@ -169,27 +167,32 @@ priv fn read_group(
         any = any || w.live[k]
     }
     if !any { return 0 }
+    if count == 1 {
+        // No interleaving: the residue can be read straight into this channel.
+        silence(mut w.lines[members[0]][0..half])
+        return read_detail(r, s.books, data, mut b, [true], half, mut w.kinds, mut w.lines[members[0]][0..half])
+    }
     if r.kind == 2 {
         let total = count * half
-        silence(mut w.woven[0..total])
-        let reach = read_detail(r, s.books, data, mut b, [true], total, mut w.kinds, mut w.woven[0..total])
+        silence(mut w.frames[0..total])
+        let reach = read_detail(r, s.books, data, mut b, [true], total, mut w.kinds, mut w.frames[0..total])
         let lines = std.num.min((reach + count - 1) / count, half)
         if count == 2 {
             let one = std.mem.take(mut w.lines[members[0]])
-            unweave(w.woven[0..2 * lines], mut one[0..lines], mut w.lines[members[1]][0..lines])
+            unweave(w.frames[0..2 * lines], mut one[0..lines], mut w.lines[members[1]][0..lines])
             w.lines[members[0]] = one
         } else {
             for k in 0..count {
-                for i in 0..lines { w.lines[members[k]][i] = w.woven[i * count + k] }
+                for i in 0..lines { w.lines[members[k]][i] = w.frames[i * count + k] }
             }
         }
         return lines
     }
     // The vectors of a group must lie side by side, which its channels need not.
-    silence(mut w.woven[0..count * half])
-    let reach = read_detail(r, s.books, data, mut b, w.live[0..count], half, mut w.kinds, mut w.woven[0..count * half])
+    silence(mut w.frames[0..count * half])
+    let reach = read_detail(r, s.books, data, mut b, w.live[0..count], half, mut w.kinds, mut w.frames[0..count * half])
     for k in 0..count {
-        std.slice.copy_from(mut w.lines[members[k]][0..reach], w.woven[k * half..k * half + reach])
+        std.slice.copy_from(mut w.lines[members[k]][0..reach], w.frames[k * half..k * half + reach])
     }
     reach
 }
@@ -270,34 +273,19 @@ priv fn overlap(tail: [f32], now: [f32], rise: [f32], mut out: [f32]) {
     negate_back(tail[mid..tail.len()], mut out[0..flat])
     let old = tail[0..mid]
     let new = now[now.len() - mid..now.len()]
-    lap_first(old, new, rise, mut out[flat..flat + mid])
-    lap_second(old, new, rise, mut out[flat + mid..flat + lap])
+    // Both halves use the same two samples and window coefficients reflected about the centre.
+    let (up, down) = (rise[0..mid], rise[mid..lap])
+    for k in 0..mid / 4 {
+        let i = 4 * k
+        let j = mid - 4 - i
+        let (a, b) = (load(new, i), load(old, j))
+        let (u, d) = (load(up, i), load(down, j))
+        store(a * u - backwards(b * d), mut out, flat + i)
+        store(-(b * backwards(u) + backwards(a) * d), mut out, flat + mid + j)
+    }
     // The part of a longer new block that nothing overlaps.
     let rest = now.len() - mid
     negate_back(now[0..rest], mut out[flat + lap..flat + lap + rest])
-}
-
-/// The first half of the lap, and the second: the same numbers, met from the other side.
-@inline(always)
-priv fn lap_first(old: [f32], new: [f32], rise: [f32], mut out: [f32]) {
-    let n = out.len()
-    let (up, down) = (rise[0..n], rise[n..2 * n])
-    for k in 0..n / 4 {
-        let i = 4 * k
-        let j = n - 4 - i
-        store(load(new, i) * load(up, i) - backwards(load(old, j) * load(down, j)), mut out, i)
-    }
-}
-
-@inline(always)
-priv fn lap_second(old: [f32], new: [f32], rise: [f32], mut out: [f32]) {
-    let n = out.len()
-    let (up, down) = (rise[0..n], rise[n..2 * n])
-    for k in 0..n / 4 {
-        let i = 4 * k
-        let j = n - 4 - i
-        store(-(load(old, i) * backwards(load(up, j)) + backwards(load(new, j)) * load(down, i)), mut out, i)
-    }
 }
 
 /// `to` is `from` backwards with its sign turned.

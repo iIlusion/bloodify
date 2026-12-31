@@ -305,19 +305,24 @@ priv fn Bell.pass(mut b: Bell, l: f64, r: f64) -> (f64, f64) {
 
 /// The same as `frame_moving` with nothing gliding.
 priv fn Eq.run_still(mut eq: Eq, mut samples: [f32]) {
+    // Fixed indices let the compiler keep the ten independent filter states
+    // separate even in a build optimized for size. Keep the order of frame_moving.
     let on: [bool; 10] = [false; 10]
     for b in 0..10 { on[b] = eq.bells[b].on() }
     let i: u64 = 0
     while i + 1 < samples.len() {
-        let l = clean(samples[i]) * eq.pre_gain
-        let r = clean(samples[i + 1]) * eq.pre_gain
-        for b in 0..10 {
-            if on[b] {
-                let out = eq.bells[b].pass(l, r)
-                l = out.0
-                r = out.1
-            }
-        }
+        let x = (clean(samples[i]) * eq.pre_gain, clean(samples[i + 1]) * eq.pre_gain)
+        if on[0] { x = eq.bells[0].pass(x.0, x.1) }
+        if on[1] { x = eq.bells[1].pass(x.0, x.1) }
+        if on[2] { x = eq.bells[2].pass(x.0, x.1) }
+        if on[3] { x = eq.bells[3].pass(x.0, x.1) }
+        if on[4] { x = eq.bells[4].pass(x.0, x.1) }
+        if on[5] { x = eq.bells[5].pass(x.0, x.1) }
+        if on[6] { x = eq.bells[6].pass(x.0, x.1) }
+        if on[7] { x = eq.bells[7].pass(x.0, x.1) }
+        if on[8] { x = eq.bells[8].pass(x.0, x.1) }
+        if on[9] { x = eq.bells[9].pass(x.0, x.1) }
+        let (l, r) = x
         let gain = eq.limiter.ride(std.f64.max(l.abs(), r.abs()))
         samples[i] = clamp_unit(soft(l * gain)).to_f32()
         samples[i + 1] = clamp_unit(soft(r * gain)).to_f32()

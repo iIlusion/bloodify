@@ -1,5 +1,110 @@
 namespace visuals
 
+test "the FFT matches scalar butterflies at every frequency" {
+    for n in [4u64, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096] {
+        let re = [std.f64.sin((3 * i + 1).to_f64()).to_f32() for i in 0..n]
+        let im = [std.f64.cos((11 * i + 4).to_f64()).to_f32() for i in 0..n]
+        let x: Vec<f32> = Vec.filled(n, 0.0)
+        let y: Vec<f32> = Vec.filled(n, 0.0)
+        for i in 0..n {
+            let j: u64 = 0
+            let bit: u64 = 1
+            while bit < n {
+                j = j * 2 + (i / bit) % 2
+                bit *= 2
+            }
+            x[j] = re[i]
+            y[j] = im[i]
+        }
+        let fft = Fft.new(n)
+        fft.run(mut re, mut im)
+        let half: u64 = 1
+        while half < n {
+            for k in 0..half {
+                let angle = 6.283185307179586 * (k * (n / (2 * half))).to_f64() / n.to_f64()
+                let c = if half == 2 && k == 1 { 0.0f32 } else { std.f64.cos(angle).to_f32() }
+                let s = -std.f64.sin(angle).to_f32()
+                let a = k
+                while a < n {
+                    let b = a + half
+                    let r = x[b] * c - y[b] * s
+                    let m = x[b] * s + y[b] * c
+                    x[b] = x[a] - r
+                    y[b] = y[a] - m
+                    x[a] += r
+                    y[a] += m
+                    a += 2 * half
+                }
+            }
+            half *= 2
+        }
+        for i in 0..n { assert re[i] == x[i] && im[i] == y[i] }
+    }
+}
+
+test "the sound buffer can shrink and grow without changing any value" {
+    let ear = Ear.new()
+    ear.hear(visuals.songs.clicks(98.0, 3.6, 0.1, 0.5))
+    let full: Vec<f32> = []
+    let part: Vec<f32> = []
+    ear.pack(mut full)
+    for n in [PACKED, BANDS, 0, BANDS + POINTS * 2, PACKED] {
+        ear.pack(mut part, n)
+        assert part.len() == n
+        for i in 0..n { assert full[i] == part[i] }
+    }
+}
+
+test "a batch leaves the same waveform, history and signals as short reads" {
+    let a = Ear.new()
+    let b = Ear.new()
+    let x: Vec<f32> = []
+    let y: Vec<f32> = []
+    let samples = [std.f64.sin(i.to_f64() * 0.0091).to_f32() * 0.35 for i in 0u64..(HOP * 38 + 80)]
+    for n in [1u64, HOP - 1, 2 * HOP, 3 * HOP - 1, 3 * HOP + 1, 18 * HOP] {
+        let end = n * 2
+        a.hear(samples[0..end])
+        let at: u64 = 0
+        while at < end {
+            let to = std.num.min(at + 278, end)
+            b.hear(samples[at..to])
+            at = to
+        }
+        assert a.heard() == b.heard()
+        let av = a.signals().values()
+        let bv = b.signals().values()
+        for i in 0..av.len() { assert av[i] == bv[i] }
+        a.pack(mut x)
+        b.pack(mut y)
+        assert x == y
+    }
+}
+
+test "packed pictures keep the newest row first across a full history wrap" {
+    let ear = Ear.new()
+    let samples = visuals.songs.clicks(113.0, 4.0, 0.1, 0.6)
+    let packed: Vec<f32> = []
+    let previous: Vec<f32> = []
+    ear.pack(mut previous)
+    let start = BANDS + POINTS * 2
+    assert previous.len() == PACKED
+    for value in previous { assert value == 0.0 }
+    for i in 0..(PAST_ROWS + 3) * PAST_LOOKS {
+        ear.hear(samples[i * HOP * 2..(i + 1) * HOP * 2])
+        ear.pack(mut packed)
+        assert packed.len() == PACKED
+        for j in 0..BANDS { assert packed[j] == ear.spectrum()[j] }
+        for j in 0..POINTS * 2 { assert packed[BANDS + j] == ear.waveform()[j] }
+        if i % PAST_LOOKS == 0 {
+            for j in 0..PAST_BANDS { assert packed[start + j] == (packed[j * 2] + packed[j * 2 + 1]) * 0.5 }
+            for j in start + PAST_BANDS..PACKED { assert packed[j] == previous[j - PAST_BANDS] }
+        } else {
+            for j in start..PACKED { assert packed[j] == previous[j] }
+        }
+        packed = std.mem.replace(mut previous, packed)
+    }
+}
+
 priv fn after(samples: [f32]) -> Signals {
     let ear = Ear.new()
     ear.hear(samples)

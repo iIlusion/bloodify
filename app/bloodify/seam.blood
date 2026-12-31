@@ -1,16 +1,48 @@
 /// Between the state and the threads: what the window and the engine without a window both do.
 namespace bloodify
 
-/// How it was the last time. The first start has nothing to remember, and a file that can't be read is as good as none.
-pub fn State.started(dir: str) -> State needs { std.sys.Fs, std.sys.Clock } {
+// The queue is usually much smaller than the library. It tells us which track
+// to expect while the complete collection is still being decoded.
+struct LastChoice { saved: Option<Saved> = .None, place: Option<Standing> = .None }
+
+fn LastChoice.read(dir: str) -> LastChoice needs { std.sys.Fs } {
+    let last = LastChoice {}
+    if (try std.sys.Fs.read_text("$dir/state.json")).ok() is .Some(t) { last.saved = (try std.json.decode<Saved>(t)).ok() }
+    if (try std.sys.Fs.read_text("$dir/place.json")).ok() is .Some(t) { last.place = (try std.json.decode<Standing>(t)).ok() }
+    last
+}
+
+fn LastChoice.first(last: LastChoice) -> str {
+    let .Some(q) = last.saved else { return "" }
+    if q.solo == 3 { return "" }
+    let u = if last.place is .Some(p) && p.from == q.from && p.place_in < q.context.len() && q.context[p.place_in] == p.uri {
+        p.uri.clone()
+    } else { q.now.clone() }
+    if u.starts_with("spotify:") && q.songs.any({ x => x.uri == u && x.blocked.is_empty() }) { u } else { "" }
+}
+
+fn saved_library(dir: str) -> Option<Kept> needs { std.sys.Fs } {
+    let .Some(t) = (try std.sys.Fs.read_text("$dir/library.json")).ok() else { return .None }
+    (try std.json.decode<Kept>(t)).ok()
+}
+
+/// Apply the library, queue and crash position in that order, as in the headless engine.
+fn LastChoice.open(move last: LastChoice, move library: Option<Kept>) -> State needs { std.sys.Clock } {
     let s = State { today_ms: std.time.wall_ns() / 1_000_000 }
-    if (try std.sys.Fs.read_text("$dir/library.json")).ok() is .Some(t) { if (try std.json.decode<Kept>(t)).ok() is .Some(k) { s.recall(k) } }
-    if (try std.sys.Fs.read_text("$dir/state.json")).ok() is .Some(t) { if (try std.json.decode<Saved>(t)).ok() is .Some(k) { s.restore(k) } }
-    if (try std.sys.Fs.read_text("$dir/place.json")).ok() is .Some(t) { if (try std.json.decode<Standing>(t)).ok() is .Some(k) { s.stand(k) } }
+    let LastChoice { saved, place } = move last
+    if move library is .Some(k) { s.recall(move k) }
+    if move saved is .Some(k) { s.restore(move k) }
+    if move place is .Some(x) { s.stand(x) }
     if s.lib.side.is_empty() { s.side_here([]) }
     s.shelve()
     s.sift()
     s
+}
+
+/// How it was the last time. The first start has nothing to remember, and a file that can't be read is as good as none.
+pub fn State.started(dir: str) -> State needs { std.sys.Fs, std.sys.Clock } {
+    let last = LastChoice.read(dir)
+    last.open(saved_library(dir))
 }
 
 /// Written down at a proper goodbye.

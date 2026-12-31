@@ -9,7 +9,7 @@ Package {
         windows: Link {
             c_sources: ["win/run.c"]
             libs: ["wintrust", "crypt32"]
-            c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS"]
+            c_flags: ["-std=c23", "-Oz", "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS"]
         }
         macos: Link { c_sources: ["mac/run.c"], c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra"], frameworks: [] }
         linux: Link { c_sources: ["linux/run.c"], c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra"], libs: [] }

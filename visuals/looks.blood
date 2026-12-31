@@ -32,79 +32,79 @@ priv const LIGHT_SHOW: str = r#"// @shader name("Light show")
 // @about("Lasers in a dark room. A kick opens a star, a snare throws a fan, hats step single beams round, and between them it is black. A drop keeps every lamp on. Without drums a few beams turn slowly with the tune.")
 struct Params {
   // @enum(show, violet, cyan, green, magenta, red, blue, white) default(show) label("Colours")
-  colour: u32,
+colour: u32,
   // @range(0.4, 1.6) step(0.05) default(1) label("Beams")
-  beams: f32,
+beams: f32,
   // @range(0, 2) step(0.05) default(1) label("Haze")
-  haze: f32,
+haze: f32,
   // @range(0, 3) step(0.05) default(1) label("Room light")
-  room: f32,
+room: f32,
   // @range(0.25, 2) step(0.05) default(1) label("Speed")
-  speed: f32,
+speed: f32,
 }
 
 const SIDE = 0.125;
 
 // Each colour has a trace of the others, so that the hottest places turn white.
 fn lamp(k: i32) -> vec3f {
-  if (k == 1) { return vec3f(0.003, 0.72, 1.00); }
-  if (k == 2) { return vec3f(0.012, 1.00, 0.055); }
-  if (k == 3) { return vec3f(1.00, 0.008, 0.62); }
-  if (k == 4) { return vec3f(1.00, 0.010, 0.006); }
-  if (k == 5) { return vec3f(0.022, 0.15, 1.00); }
-  if (k == 6) { return vec3f(0.45, 1.00, 0.008); }
-  if (k == 7) { return vec3f(0.75, 0.88, 1.00); }
-  return vec3f(0.36, 0.022, 1.00);
+if (k == 1) { return vec3f(0.003, 0.72, 1.00); }
+if (k == 2) { return vec3f(0.012, 1.00, 0.055); }
+if (k == 3) { return vec3f(1.00, 0.008, 0.62); }
+if (k == 4) { return vec3f(1.00, 0.010, 0.006); }
+if (k == 5) { return vec3f(0.022, 0.15, 1.00); }
+if (k == 6) { return vec3f(0.45, 1.00, 0.008); }
+if (k == 7) { return vec3f(0.75, 0.88, 1.00); }
+return vec3f(0.36, 0.022, 1.00);
 }
 
 // The colours of a part of the song: three that go together, and which of them this is.
 fn ink(part: f32, which: i32) -> vec3f {
-  if (params.colour > 0u) { return lamp(select(i32(params.colour) - 1, 7, params.colour == 7u)); }
-  let trio = i32(part + 0.5) % 5;
-  let w = (which % 3 + 3) % 3;
-  if (trio == 0) { return lamp(select(select(5, 1, w == 1), 0, w == 0)); }
-  if (trio == 1) { return lamp(select(select(3, 6, w == 1), 2, w == 0)); }
-  if (trio == 2) { return lamp(select(select(0, 3, w == 1), 1, w == 0)); }
-  if (trio == 3) { return lamp(select(select(3, 5, w == 1), 4, w == 0)); }
-  return lamp(select(select(5, 0, w == 1), 2, w == 0));
+if (params.colour > 0u) { return lamp(select(i32(params.colour) - 1, 7, params.colour == 7u)); }
+let trio = i32(part + 0.5) % 5;
+let w = (which % 3 + 3) % 3;
+if (trio == 0) { return lamp(select(select(5, 1, w == 1), 0, w == 0)); }
+if (trio == 1) { return lamp(select(select(3, 6, w == 1), 2, w == 0)); }
+if (trio == 2) { return lamp(select(select(0, 3, w == 1), 1, w == 0)); }
+if (trio == 3) { return lamp(select(select(3, 5, w == 1), 4, w == 0)); }
+return lamp(select(select(5, 0, w == 1), 2, w == 0));
 }
 
 // `n` beams from `at`, `gap` apart, around the direction `mid`. Every second one has the other colour.
 fn fan(p: vec2f, at: vec2f, mid: f32, gap: f32, n: f32, a: vec3f, b: vec3f) -> vec3f {
-  let q = p - at;
-  let r = length(q);
-  let dot_ = 1.0 / min(frame.resolution.x, frame.resolution.y);
-  let thin = 0.00085 + 0.0014 * r;
-  // Never under a pixel; what is wider than it should be is dimmer for it.
-  let w = max(thin, 0.62 * dot_);
-  let dim = pow(thin / w, 0.85);
-  let off = atan2(q.y, q.x) - mid;
-  let turn = off - TAU * floor(off / TAU + 0.5);
-  let hot = 0.25 + exp(-r * 3.2);
-  // The two beams nearest to here; the others are too far to be seen.
-  let place = turn / max(gap, 0.0001) + 0.5 * (n - 1.0);
-  let near = clamp(floor(place), 0.0, max(n - 2.0, 0.0));
-  var sum = vec3f(0.0);
-  for (var i = 0; i < 2; i++) {
-    let k = near + f32(i);
-    let d = turn - (k - 0.5 * (n - 1.0)) * gap;
-    if (k > n - 1.0 || abs(d) > 1.5) { continue; }
-    let away = abs(r * sin(d)) / w;
-    let light = exp(-away * away) + 0.022 * params.haze / (1.0 + away * away * 0.05);
-    // White hot in the middle, near the lamp the most.
-    let core = light * light;
-    sum += mix(a, b, f32(i32(k) % 2)) * light + vec3f(0.42) * core * core * hot;
-  }
-  // Closed up they lie on each other, and are as bright as all together, nearly.
-  let crowd = clamp(w * 2.0 / (max(gap, 0.0001) * max(r, 0.002)), 1.0, max(min(n, 5.0) * 0.6, 1.0));
-  return sum * crowd * dim * (1.5 + 2.0 * exp(-r * 5.0));
+let q = p - at;
+let r = length(q);
+let dot_ = 1.0 / min(frame.resolution.x, frame.resolution.y);
+let thin = 0.00085 + 0.0014 * r;
+// Never under a pixel; what is wider than it should be is dimmer for it.
+let w = max(thin, 0.62 * dot_);
+let dim = pow(thin / w, 0.85);
+let off = atan2(q.y, q.x) - mid;
+let turn = off - TAU * floor(off / TAU + 0.5);
+let hot = 0.25 + exp(-r * 3.2);
+// The two beams nearest to here; the others are too far to be seen.
+let place = turn / max(gap, 0.0001) + 0.5 * (n - 1.0);
+let near = clamp(floor(place), 0.0, max(n - 2.0, 0.0));
+var sum = vec3f(0.0);
+for (var i = 0; i < 2; i++) {
+let k = near + f32(i);
+let d = turn - (k - 0.5 * (n - 1.0)) * gap;
+if (k > n - 1.0 || abs(d) > 1.5) { continue; }
+let away = abs(r * sin(d)) / w;
+let light = exp(-away * away) + 0.022 * params.haze / (1.0 + away * away * 0.05);
+// White hot in the middle, near the lamp the most.
+let core = light * light;
+sum += mix(a, b, f32(i32(k) % 2)) * light + vec3f(0.42) * core * core * hot;
+}
+// Closed up they lie on each other, and are as bright as all together, nearly.
+let crowd = clamp(w * 2.0 / (max(gap, 0.0001) * max(r, 0.002)), 1.0, max(min(n, 5.0) * 0.6, 1.0));
+return sum * crowd * dim * (1.5 + 2.0 * exp(-r * 5.0));
 }
 
 // The glass a beam comes from: white hot, with a little light around.
 fn point(p: vec2f, at: vec2f, c: vec3f) -> vec3f {
-  let q = p - at;
-  let r = dot(q, q);
-  return (c + 0.10) * exp(-r * 60000.0) * 14.0 + c * (0.00009 / (r + 0.00005) + 0.022 * params.haze * exp(-r * 45.0));
+let q = p - at;
+let r = dot(q, q);
+return (c + 0.10) * exp(-r * 60000.0) * 14.0 + c * (0.00009 / (r + 0.00005) + 0.022 * params.haze * exp(-r * 45.0));
 }
 
 fn even(n: f32) -> f32 { return max(floor(n * params.beams + 0.5), 1.0); }
@@ -114,258 +114,258 @@ fn ease(age: f32, speed: f32) -> f32 { return 1.0 - exp(-age * speed); }
 
 // A gesture that began `age` seconds ago: a shape opens and turns on. `kind` says which, `n` counts them, `big` lights all three lamps.
 fn gesture(p: vec2f, kind: i32, age: f32, n: f32, big: bool, thick: f32, a: vec3f, b: vec3f) -> vec3f {
-  let open = ease(age, 15.0);
-  let odd = select(-1.0, 1.0, i32(n) % 2 == 0);
-  let go = odd * params.speed;
-  let m = vec2f(-p.x, p.y);
-  // Half of it, and the same in the mirror.
-  var mid = 0.0;
-  var gap = 0.0;
-  var many = 7.0;
-  var tilt = 0.0;
-  let less = 1.0 - 0.5 * thick;
-  var twin = true;
-  var three = big;
-  if (kind == 0) {
-    // A flat line that opens into a star.
-    many = even(select(9.0, 7.0, big) * less);
-    gap = PI / many * open;
-    mid = go * 0.10 * ease(age, 5.0);
-    tilt = 0.13;
-  } else if (kind == 1) {
-    // Three stars, all turning one way.
-    many = even(5.0 * less);
-    gap = PI / many;
-    mid = go * (0.55 * open + 0.35 * age);
-    tilt = 0.21;
-    three = true;
-  } else if (kind == 2) {
-    // An X that spreads.
-    many = even(4.0 * less);
-    gap = 0.030 + 0.075 * open;
-    mid = 0.62 + go * 0.10 * open;
-    tilt = 0.12;
-  } else if (kind == 3) {
-    // An hourglass.
-    many = even(9.0 * less);
-    gap = 0.02 + 0.135 * open;
-    mid = PI * 0.5;
-    twin = false;
-  } else if (kind == 4) {
-    // Up: three narrow fans that open.
-    many = even(8.0 * less);
-    gap = 0.012 + 0.095 * open;
-    mid = PI * 0.5;
-    tilt = -0.20 * open;
-    twin = false;
-    three = true;
-  } else if (kind == 5) {
-    // To one side, then to the other.
-    many = even(9.0 * less);
-    gap = 0.03 + 0.060 * open;
-    mid = select(PI, 0.0, odd > 0.0) + odd * (0.34 - 0.30 * open);
-    twin = false;
-  } else if (kind == 6) {
-    // A fan swept over the ceiling.
-    many = even(11.0 * less);
-    gap = 0.075;
-    mid = PI * 0.5 - go * (0.95 - 1.25 * ease(age, 7.0));
-    twin = false;
-  } else {
-    // Down to the floor, and a line to each side.
-    many = even(8.0 * less);
-    gap = 0.22 * open;
-    mid = -PI * 0.5;
-    twin = false;
-  }
-  var c = vec3f(0.0);
-  let left = vec2f(-SIDE, 0.0);
-  let right = vec2f(SIDE, 0.0);
-  c += fan(p, vec2f(0.0), mid, gap, many, a, b);
-  if (twin) { c += fan(m, vec2f(0.0), mid, gap, many, a, b); }
-  if (kind == 3) { c += fan(p, vec2f(0.0), -mid, gap, many, b, a); }
-  if (kind == 7) {
-    c += fan(p, vec2f(0.0), 0.0, PI, 1.0, b, b);
-    c += fan(p, vec2f(0.0), PI, PI, 1.0, b, b);
-  }
-  c += point(p, vec2f(0.0), a);
-  if (three) {
-    c += fan(p, left, mid + tilt, gap, many, b, a);
-    c += fan(p, right, mid - tilt, gap, many, b, a);
-    if (twin) {
-      c += fan(m, left, mid + tilt, gap, many, b, a);
-      c += fan(m, right, mid - tilt, gap, many, b, a);
-    }
-    c += point(p, left, b) + point(p, right, b);
-  }
-  return c;
+let open = ease(age, 15.0);
+let odd = select(-1.0, 1.0, i32(n) % 2 == 0);
+let go = odd * params.speed;
+let m = vec2f(-p.x, p.y);
+// Half of it, and the same in the mirror.
+var mid = 0.0;
+var gap = 0.0;
+var many = 7.0;
+var tilt = 0.0;
+let less = 1.0 - 0.5 * thick;
+var twin = true;
+var three = big;
+if (kind == 0) {
+// A flat line that opens into a star.
+many = even(select(9.0, 7.0, big) * less);
+gap = PI / many * open;
+mid = go * 0.10 * ease(age, 5.0);
+tilt = 0.13;
+} else if (kind == 1) {
+// Three stars, all turning one way.
+many = even(5.0 * less);
+gap = PI / many;
+mid = go * (0.55 * open + 0.35 * age);
+tilt = 0.21;
+three = true;
+} else if (kind == 2) {
+// An X that spreads.
+many = even(4.0 * less);
+gap = 0.030 + 0.075 * open;
+mid = 0.62 + go * 0.10 * open;
+tilt = 0.12;
+} else if (kind == 3) {
+// An hourglass.
+many = even(9.0 * less);
+gap = 0.02 + 0.135 * open;
+mid = PI * 0.5;
+twin = false;
+} else if (kind == 4) {
+// Up: three narrow fans that open.
+many = even(8.0 * less);
+gap = 0.012 + 0.095 * open;
+mid = PI * 0.5;
+tilt = -0.20 * open;
+twin = false;
+three = true;
+} else if (kind == 5) {
+// To one side, then to the other.
+many = even(9.0 * less);
+gap = 0.03 + 0.060 * open;
+mid = select(PI, 0.0, odd > 0.0) + odd * (0.34 - 0.30 * open);
+twin = false;
+} else if (kind == 6) {
+// A fan swept over the ceiling.
+many = even(11.0 * less);
+gap = 0.075;
+mid = PI * 0.5 - go * (0.95 - 1.25 * ease(age, 7.0));
+twin = false;
+} else {
+// Down to the floor, and a line to each side.
+many = even(8.0 * less);
+gap = 0.22 * open;
+mid = -PI * 0.5;
+twin = false;
+}
+var c = vec3f(0.0);
+let left = vec2f(-SIDE, 0.0);
+let right = vec2f(SIDE, 0.0);
+c += fan(p, vec2f(0.0), mid, gap, many, a, b);
+if (twin) { c += fan(m, vec2f(0.0), mid, gap, many, a, b); }
+if (kind == 3) { c += fan(p, vec2f(0.0), -mid, gap, many, b, a); }
+if (kind == 7) {
+c += fan(p, vec2f(0.0), 0.0, PI, 1.0, b, b);
+c += fan(p, vec2f(0.0), PI, PI, 1.0, b, b);
+}
+c += point(p, vec2f(0.0), a);
+if (three) {
+c += fan(p, left, mid + tilt, gap, many, b, a);
+c += fan(p, right, mid - tilt, gap, many, b, a);
+if (twin) {
+c += fan(m, left, mid + tilt, gap, many, b, a);
+c += fan(m, right, mid - tilt, gap, many, b, a);
+}
+c += point(p, left, b) + point(p, right, b);
+}
+return c;
 }
 
 // How bright a hit is: full at once, held, and black again in a twentieth of a second.
 fn hold(age: f32, long: f32) -> f32 {
-  return (1.0 - 0.35 * clamp(age / long, 0.0, 1.0)) * (1.0 - smoothstep(long, long + 0.05, age));
+return (1.0 - 0.35 * clamp(age / long, 0.0, 1.0)) * (1.0 - smoothstep(long, long + 0.05, age));
 }
 
 fn since(signal: f32) -> f32 { return -0.5 * log(max(signal, 0.000001)); }
 
 // Bare concrete, seen only by what the beams throw on it: a wall, its corners, the floor, a table.
 fn concrete(p: vec2f) -> f32 {
-  let wide = 0.5 * frame.resolution.x / min(frame.resolution.x, frame.resolution.y);
-  let high = 0.5 * frame.resolution.y / min(frame.resolution.x, frame.resolution.y);
-  let wall = vec2f(0.60 * wide, 0.62 * high);
-  let c = vec2f(p.x + 0.05 * wide, p.y - 0.10 * high);
-  let q = abs(c) / wall;
-  let deep = max(max(q.x, q.y), 1.0);
-  let on = c / deep;
-  var v = 0.0;
-  if (deep <= 1.0) {
-    // Boards left their lines in it.
-    let plate = vec2f(p.x * 3.1 + 0.4, p.y * 3.1 + 0.2);
-    let seam = min(abs(fract(plate.x) - 0.5), abs(fract(plate.y) - 0.5));
-    v = 0.75 - 0.30 * smoothstep(0.012, 0.0, seam) + 0.16 * gnoise(p * 5.0) + 0.10 * gnoise(p * 23.0);
-    v *= 0.55 + 0.45 * smoothstep(1.0, 0.80, max(q.x, q.y));
-  } else {
-    let side = q.x > q.y;
-    let along = select(on.x / wall.x, on.y / wall.y, side) * 3.0;
-    v = select(select(0.30, 0.62, c.y < 0.0), 0.42, side) + 0.12 * gnoise(vec2f(along, log(deep) * 7.0) * 2.0);
-    v *= 0.55 + 0.45 * smoothstep(1.0, 1.14, deep);
-  }
-  return v;
+let wide = 0.5 * frame.resolution.x / min(frame.resolution.x, frame.resolution.y);
+let high = 0.5 * frame.resolution.y / min(frame.resolution.x, frame.resolution.y);
+let wall = vec2f(0.60 * wide, 0.62 * high);
+let c = vec2f(p.x + 0.05 * wide, p.y - 0.10 * high);
+let q = abs(c) / wall;
+let deep = max(max(q.x, q.y), 1.0);
+let on = c / deep;
+var v = 0.0;
+if (deep <= 1.0) {
+// Boards left their lines in it.
+let plate = vec2f(p.x * 3.1 + 0.4, p.y * 3.1 + 0.2);
+let seam = min(abs(fract(plate.x) - 0.5), abs(fract(plate.y) - 0.5));
+v = 0.75 - 0.30 * smoothstep(0.012, 0.0, seam) + 0.16 * gnoise(p * 5.0) + 0.10 * gnoise(p * 23.0);
+v *= 0.55 + 0.45 * smoothstep(1.0, 0.80, max(q.x, q.y));
+} else {
+let side = q.x > q.y;
+let along = select(on.x / wall.x, on.y / wall.y, side) * 3.0;
+v = select(select(0.30, 0.62, c.y < 0.0), 0.42, side) + 0.12 * gnoise(vec2f(along, log(deep) * 7.0) * 2.0);
+v *= 0.55 + 0.45 * smoothstep(1.0, 1.14, deep);
+}
+return v;
 }
 
 fn shade(uv: vec2f, px: vec2f) -> vec4f {
-  let p = aspect_uv(px);
-  let m = vec2f(-p.x, p.y);
-  let part = sound.part;
-  let turned = -1.4 * log(max(sound.turn, 0.0001));
-  let t = sound.flow * params.speed;
-  let dropped = -1.1 * log(max(sound.drop, 0.0001));
-  let kick = since(sound.kick);
-  let snare = since(sound.snare);
-  let hat = since(sound.hat);
-  let beat = 60.0 / clamp(sound.tempo, 70.0, 180.0);
-  var c = vec3f(0.0);
-  // What the walls get of it.
-  var lit = vec3f(0.0);
+let p = aspect_uv(px);
+let m = vec2f(-p.x, p.y);
+let part = sound.part;
+let turned = -1.4 * log(max(sound.turn, 0.0001));
+let t = sound.flow * params.speed;
+let dropped = -1.1 * log(max(sound.drop, 0.0001));
+let kick = since(sound.kick);
+let snare = since(sound.snare);
+let hat = since(sound.hat);
+let beat = 60.0 / clamp(sound.tempo, 70.0, 180.0);
+var c = vec3f(0.0);
+// What the walls get of it.
+var lit = vec3f(0.0);
 
-  let peak = smoothstep(0.05, 0.12, sound.drop) * smoothstep(0.1, 0.4, sound.loudness);
-  // A hit lasts a part of the beat, and what it looks like was settled when it began.
-  let long = clamp(beat * 0.34, 0.12, 0.26);
-  // A lone thump in a quiet song is no drum.
-  let firm = 0.4 + 0.6 * max(min(sound.drums, 1.0), smoothstep(0.0, 0.3, sound.drop));
-  // The thicker they come, the fewer beams each has, so that a fast song is a dance and not a strobe.
-  let thick = clamp(sound.drums - 1.0, 0.0, 1.0);
-  if (sound.kicks > 0.0 && kick < long + 0.05) {
-    let n = sound.kicks;
-    let mine = part - select(0.0, 1.0, turned < kick && turned < 1.0);
-    // The next hit takes the lamps over.
-    let on = hold(kick, long) * firm * (1.0 - 0.4 * thick) * (1.0 - 0.75 * peak) * select(1.0, 1.0 - smoothstep(0.0, 0.05, snare), snare < kick);
-    let kinds = i32(n) % 5;
-    let kind = select(select(select(0, 2, kinds == 1), 3, kinds == 2), 1, kinds == 3);
-    c += gesture(p, kind, kick, n, (sound.force > 0.6 && (thick < 0.5 || dropped - kick < 0.6)) || (kinds == 4 && thick < 0.5), thick, ink(mine, i32(n)), ink(mine, i32(n) + 1)) * on;
-    lit += ink(mine, i32(n)) * on;
-  }
-  if (sound.snares > 0.0 && snare < long * 0.9 + 0.05) {
-    let n = sound.snares;
-    let mine = part - select(0.0, 1.0, turned < snare && turned < 1.0);
-    let on = hold(snare, long * 0.9) * firm * (1.0 - 0.4 * thick) * (1.0 - 0.75 * peak) * select(1.0, 1.0 - smoothstep(0.0, 0.05, kick), kick < snare);
-    let kind = 4 + (i32(n) * 3 + i32(floor(n / 4.0))) % 4;
-    c += gesture(p, kind, snare, n, sound.force > 0.6 && (thick < 0.5 || dropped - snare < 0.6), thick, ink(mine, i32(n) + 2), ink(mine, i32(n))) * on;
-    lit += ink(mine, i32(n) + 2) * on;
-  }
-  // Hats: one beam to each side, a step further each time.
-  if (sound.hats > 0.0 && hat < 0.13) {
-    let n = sound.hats;
-    let mid = -0.9 + 0.36 * f32(i32(n) % 8);
-    let one = ink(part, i32(n) / 8 + 1);
-    let split = i32(n) / 16 % 3 == 2;
-    let on = 0.8 * hold(hat, 0.08);
-    c += fan(p, vec2f(0.0), mid, 1.0, 1.0, one, one) * on;
-    c += fan(m, vec2f(0.0), mid, 1.0, 1.0, one, one) * on * select(1.0, 0.0, split);
-    c += point(p, vec2f(0.0), one) * 0.6 * on;
-    lit += one * 0.25 * on;
-  }
+let peak = smoothstep(0.05, 0.12, sound.drop) * smoothstep(0.1, 0.4, sound.loudness);
+// A hit lasts a part of the beat, and what it looks like was settled when it began.
+let long = clamp(beat * 0.34, 0.12, 0.26);
+// A lone thump in a quiet song is no drum.
+let firm = 0.4 + 0.6 * max(min(sound.drums, 1.0), smoothstep(0.0, 0.3, sound.drop));
+// The thicker they come, the fewer beams each has, so that a fast song is a dance and not a strobe.
+let thick = clamp(sound.drums - 1.0, 0.0, 1.0);
+if (sound.kicks > 0.0 && kick < long + 0.05) {
+let n = sound.kicks;
+let mine = part - select(0.0, 1.0, turned < kick && turned < 1.0);
+// The next hit takes the lamps over.
+let on = hold(kick, long) * firm * (1.0 - 0.4 * thick) * (1.0 - 0.75 * peak) * select(1.0, 1.0 - smoothstep(0.0, 0.05, snare), snare < kick);
+let kinds = i32(n) % 5;
+let kind = select(select(select(0, 2, kinds == 1), 3, kinds == 2), 1, kinds == 3);
+c += gesture(p, kind, kick, n, (sound.force > 0.6 && (thick < 0.5 || dropped - kick < 0.6)) || (kinds == 4 && thick < 0.5), thick, ink(mine, i32(n)), ink(mine, i32(n) + 1)) * on;
+lit += ink(mine, i32(n)) * on;
+}
+if (sound.snares > 0.0 && snare < long * 0.9 + 0.05) {
+let n = sound.snares;
+let mine = part - select(0.0, 1.0, turned < snare && turned < 1.0);
+let on = hold(snare, long * 0.9) * firm * (1.0 - 0.4 * thick) * (1.0 - 0.75 * peak) * select(1.0, 1.0 - smoothstep(0.0, 0.05, kick), kick < snare);
+let kind = 4 + (i32(n) * 3 + i32(floor(n / 4.0))) % 4;
+c += gesture(p, kind, snare, n, sound.force > 0.6 && (thick < 0.5 || dropped - snare < 0.6), thick, ink(mine, i32(n) + 2), ink(mine, i32(n))) * on;
+lit += ink(mine, i32(n) + 2) * on;
+}
+// Hats: one beam to each side, a step further each time.
+if (sound.hats > 0.0 && hat < 0.13) {
+let n = sound.hats;
+let mid = -0.9 + 0.36 * f32(i32(n) % 8);
+let one = ink(part, i32(n) / 8 + 1);
+let split = i32(n) / 16 % 3 == 2;
+let on = 0.8 * hold(hat, 0.08);
+c += fan(p, vec2f(0.0), mid, 1.0, 1.0, one, one) * on;
+c += fan(m, vec2f(0.0), mid, 1.0, 1.0, one, one) * on * select(1.0, 0.0, split);
+c += point(p, vec2f(0.0), one) * 0.6 * on;
+lit += one * 0.25 * on;
+}
 
-  // A drop: for three seconds all lamps stay on, turning, and every kick whips them on.
-  if (peak > 0.002) {
-    let turn = t * 0.30 + 0.30 * (sound.kicks - exp(-kick * 11.0) + dropped * 0.5) * params.speed;
-    let many = even(6.0);
-    let gap = PI / many;
-    let a = ink(part, 0);
-    let b = ink(part, 1);
-    let on = peak * (0.62 + 0.38 * exp(-kick * 7.0));
-    c += fan(p, vec2f(0.0), turn, gap, many, a, b) * on;
-    c += fan(-p, vec2f(0.0), turn, gap, many, a, b) * on;
-    c += fan(p, vec2f(-SIDE, 0.0), -turn, gap, many, b, a) * on;
-    c += fan(-p, vec2f(SIDE, 0.0), -turn, gap, many, b, a) * on;
-    c += fan(p, vec2f(SIDE, 0.0), PI * 0.5 - turn, gap, many, b, a) * on;
-    c += fan(-p, vec2f(-SIDE, 0.0), PI * 0.5 - turn, gap, many, b, a) * on;
-    c += (point(p, vec2f(0.0), a) + point(p, vec2f(-SIDE, 0.0), b) + point(p, vec2f(SIDE, 0.0), b)) * on;
-    lit += a * on;
-  }
+// A drop: for three seconds all lamps stay on, turning, and every kick whips them on.
+if (peak > 0.002) {
+let turn = t * 0.30 + 0.30 * (sound.kicks - exp(-kick * 11.0) + dropped * 0.5) * params.speed;
+let many = even(6.0);
+let gap = PI / many;
+let a = ink(part, 0);
+let b = ink(part, 1);
+let on = peak * (0.62 + 0.38 * exp(-kick * 7.0));
+c += fan(p, vec2f(0.0), turn, gap, many, a, b) * on;
+c += fan(-p, vec2f(0.0), turn, gap, many, a, b) * on;
+c += fan(p, vec2f(-SIDE, 0.0), -turn, gap, many, b, a) * on;
+c += fan(-p, vec2f(SIDE, 0.0), -turn, gap, many, b, a) * on;
+c += fan(p, vec2f(SIDE, 0.0), PI * 0.5 - turn, gap, many, b, a) * on;
+c += fan(-p, vec2f(-SIDE, 0.0), PI * 0.5 - turn, gap, many, b, a) * on;
+c += (point(p, vec2f(0.0), a) + point(p, vec2f(-SIDE, 0.0), b) + point(p, vec2f(SIDE, 0.0), b)) * on;
+lit += a * on;
+}
 
-  // No drums for a while: a few beams turn with the tune.
-  let calm = (1.0 - peak) * max(1.0 - sound.drums, 0.0) * (1.0 - smoothstep(0.35, 0.6, sound.build));
-  let tune = calm * sound.alive * smoothstep(0.02, 0.75, sound.loudness);
-  if (tune > 0.002) {
-    let a = ink(part, 0);
-    let b = ink(part, 1);
-    let sway = 0.5 + 0.5 * sin(t * 0.62);
-    let low = 3.0;
-    let gap = 0.10 + 0.12 * sway;
-    // Below they breathe on both sides; above, a fan goes from wall to wall.
-    let rest_ = -0.45 - 0.35 * sin(t * 0.21);
-    c += fan(p, vec2f(0.0), rest_, gap, low, a, a) * tune;
-    c += fan(m, vec2f(0.0), rest_, gap, low, a, a) * tune;
-    let over_ = PI * 0.5 + 0.95 * sin(t * 0.35);
-    let up = smoothstep(0.15, 0.7, sound.mid_slow + 0.4 * sound.high_slow);
-    c += fan(p, vec2f(0.0), over_, 0.06 + 0.10 * (1.0 - sway), 5.0, b, b) * tune * up;
-    c += point(p, vec2f(0.0), mix(a, b, 0.5)) * tune;
-    lit += mix(a, b, 0.4 * up) * 0.7 * tune;
-    // When it is loud, the lamps beside join.
-    let wide = tune * smoothstep(0.65, 0.95, sound.loudness) * 0.8;
-    let turn = t * 0.30;
-    c += fan(p, vec2f(-SIDE, 0.0), turn, PI / 3.0, 6.0, b, a) * wide;
-    c += fan(p, vec2f(SIDE, 0.0), PI - turn, PI / 3.0, 6.0, b, a) * wide;
-    c += (point(p, vec2f(-SIDE, 0.0), b) + point(p, vec2f(SIDE, 0.0), b)) * wide;
-    lit += b * 0.4 * wide;
-  }
+// No drums for a while: a few beams turn with the tune.
+let calm = (1.0 - peak) * max(1.0 - sound.drums, 0.0) * (1.0 - smoothstep(0.35, 0.6, sound.build));
+let tune = calm * sound.alive * smoothstep(0.02, 0.75, sound.loudness);
+if (tune > 0.002) {
+let a = ink(part, 0);
+let b = ink(part, 1);
+let sway = 0.5 + 0.5 * sin(t * 0.62);
+let low = 3.0;
+let gap = 0.10 + 0.12 * sway;
+// Below they breathe on both sides; above, a fan goes from wall to wall.
+let rest_ = -0.45 - 0.35 * sin(t * 0.21);
+c += fan(p, vec2f(0.0), rest_, gap, low, a, a) * tune;
+c += fan(m, vec2f(0.0), rest_, gap, low, a, a) * tune;
+let over_ = PI * 0.5 + 0.95 * sin(t * 0.35);
+let up = smoothstep(0.15, 0.7, sound.mid_slow + 0.4 * sound.high_slow);
+c += fan(p, vec2f(0.0), over_, 0.06 + 0.10 * (1.0 - sway), 5.0, b, b) * tune * up;
+c += point(p, vec2f(0.0), mix(a, b, 0.5)) * tune;
+lit += mix(a, b, 0.4 * up) * 0.7 * tune;
+// When it is loud, the lamps beside join.
+let wide = tune * smoothstep(0.65, 0.95, sound.loudness) * 0.8;
+let turn = t * 0.30;
+c += fan(p, vec2f(-SIDE, 0.0), turn, PI / 3.0, 6.0, b, a) * wide;
+c += fan(p, vec2f(SIDE, 0.0), PI - turn, PI / 3.0, 6.0, b, a) * wide;
+c += (point(p, vec2f(-SIDE, 0.0), b) + point(p, vec2f(SIDE, 0.0), b)) * wide;
+lit += b * 0.4 * wide;
+}
 
-  // It builds: more and more beams, stepping faster and faster.
-  let rise = smoothstep(0.35, 0.6, sound.build) * sound.alive * smoothstep(0.1, 0.4, sound.loudness);
-  if (rise > 0.002) {
-    let fast = select(select(1.0, 2.0, sound.build > 0.62), 4.0, sound.build > 0.85);
-    let n = floor(sound.beats * fast);
-    let into = fract(sound.beats * fast);
-    let many = even(1.0 + floor(sound.build * 6.0));
-    let mid = -1.2 + 2.4 * hash11(n * 0.37 + 3.0) + select(-0.3, 0.3, i32(n) % 2 == 0) * ease(into, 3.0) * params.speed;
-    let a = ink(part, i32(n));
-    let step_ = (0.16 + 0.12 * hash11(n + 0.7)) * ease(into, 9.0);
-    let x = select(m, p, i32(n) % 2 == 0);
-    let on = rise * 0.9;
-    c += fan(p, vec2f(-SIDE, 0.0), mid, step_, many, a, a) * on;
-    c += fan(m, vec2f(-SIDE, 0.0), mid, step_, many, a, a) * on;
-    c += fan(x, vec2f(0.0), PI - mid, step_, many, a, a) * on;
-    c += (point(p, vec2f(-SIDE, 0.0), a) + point(p, vec2f(SIDE, 0.0), a) + point(p, vec2f(0.0), a)) * on;
-    lit += a * 0.6 * on;
-  }
+// It builds: more and more beams, stepping faster and faster.
+let rise = smoothstep(0.35, 0.6, sound.build) * sound.alive * smoothstep(0.1, 0.4, sound.loudness);
+if (rise > 0.002) {
+let fast = select(select(1.0, 2.0, sound.build > 0.62), 4.0, sound.build > 0.85);
+let n = floor(sound.beats * fast);
+let into = fract(sound.beats * fast);
+let many = even(1.0 + floor(sound.build * 6.0));
+let mid = -1.2 + 2.4 * hash11(n * 0.37 + 3.0) + select(-0.3, 0.3, i32(n) % 2 == 0) * ease(into, 3.0) * params.speed;
+let a = ink(part, i32(n));
+let step_ = (0.16 + 0.12 * hash11(n + 0.7)) * ease(into, 9.0);
+let x = select(m, p, i32(n) % 2 == 0);
+let on = rise * 0.9;
+c += fan(p, vec2f(-SIDE, 0.0), mid, step_, many, a, a) * on;
+c += fan(m, vec2f(-SIDE, 0.0), mid, step_, many, a, a) * on;
+c += fan(x, vec2f(0.0), PI - mid, step_, many, a, a) * on;
+c += (point(p, vec2f(-SIDE, 0.0), a) + point(p, vec2f(SIDE, 0.0), a) + point(p, vec2f(0.0), a)) * on;
+lit += a * 0.6 * on;
+}
 
-  // Nobody plays anything: two beams, dim and slow.
-  let idle = 1.0 - smoothstep(0.02, 0.2, sound.alive);
-  if (idle > 0.002) {
-    let s = frame.time * 0.10 * params.speed;
-    let a = ink(0.0, 0);
-    let b = ink(0.0, 1);
-    c += fan(p, vec2f(0.0), PI * 0.5 + 0.8 * sin(s), 0.5 + 0.2 * sin(s * 1.7), 3.0, a, b) * 0.6 * idle;
-    c += point(p, vec2f(0.0), a) * 0.6 * idle;
-    lit += a * 0.4 * idle;
-  }
+// Nobody plays anything: two beams, dim and slow.
+let idle = 1.0 - smoothstep(0.02, 0.2, sound.alive);
+if (idle > 0.002) {
+let s = frame.time * 0.10 * params.speed;
+let a = ink(0.0, 0);
+let b = ink(0.0, 1);
+c += fan(p, vec2f(0.0), PI * 0.5 + 0.8 * sin(s), 0.5 + 0.2 * sin(s * 1.7), 3.0, a, b) * 0.6 * idle;
+c += point(p, vec2f(0.0), a) * 0.6 * idle;
+lit += a * 0.4 * idle;
+}
 
-  // Smoke hangs in the room, thicker here than there.
-  if (c.x + c.y + c.z > 0.0005) { c *= 1.0 + params.haze * (0.30 * gnoise(p * 4.0 + vec2f(frame.time * 0.05, frame.time * 0.02)) + 0.16 * gnoise(p * 13.0 - vec2f(frame.time * 0.08, 0.0))); }
+// Smoke hangs in the room, thicker here than there.
+if (c.x + c.y + c.z > 0.0005) { c *= 1.0 + params.haze * (0.30 * gnoise(p * 4.0 + vec2f(frame.time * 0.05, frame.time * 0.02)) + 0.16 * gnoise(p * 13.0 - vec2f(frame.time * 0.08, 0.0))); }
 
-  if (params.room > 0.0 && lit.x + lit.y + lit.z > 0.001) { c += lit * concrete(p) * 0.034 * params.room / (0.45 + 4.5 * dot(p, p)); }
-  return vec4f(linear_to_srgb(vec3f(1.0) - exp(-c * 1.5)), 1.0);
+if (params.room > 0.0 && lit.x + lit.y + lit.z > 0.001) { c += lit * concrete(p) * 0.034 * params.room / (0.45 + 4.5 * dot(p, p)); }
+return vec4f(linear_to_srgb(vec3f(1.0) - exp(-c * 1.5)), 1.0);
 }
 "#
 
@@ -373,177 +373,177 @@ priv const MELT: str = r#"// @shader name("Melt")
 // @about("The bass pulls liquid colour out of a tunnel and the mids stir it. A drop sends a wave through it, and each new part of the song moves its colours on.")
 struct Params {
   // @color default(#12063a) label("Night")
-  night: vec3f,
+night: vec3f,
   // @color default(#ff2d6f) label("Hot")
-  hot: vec3f,
+hot: vec3f,
   // @color default(#ffb23e) label("Gold")
-  gold: vec3f,
+gold: vec3f,
   // @color default(#12d3c4) label("Sea")
-  sea: vec3f,
+sea: vec3f,
   // @color default(#6b2bff) label("Violet")
-  violet: vec3f,
+violet: vec3f,
   // @color default(var(--cover-1, #808080)) label("From the cover")
-  cover_ink: vec3f,
+cover_ink: vec3f,
   // @color default(var(--cover-dark, #808080)) label("Its shade")
-  cover_dark: vec3f,
+cover_dark: vec3f,
   // @range(0, 1) step(0.01) default(0.5) label("Cover")
-  cover: f32,
+cover: f32,
   // @range(0, 2) step(0.01) default(1) label("Speed")
-  speed: f32,
+speed: f32,
   // @range(0, 2) step(0.01) default(1) label("Swirl")
-  swirl: f32,
+swirl: f32,
   // @range(0, 1) step(0.01) default(0.5) label("Folds")
-  folds: f32,
+folds: f32,
   // @range(0, 1) step(0.01) default(0.7) label("Shine")
-  shine: f32,
+shine: f32,
 }
 
 // The opposite of aspect_uv.
 fn to_uv(p: vec2f) -> vec2f {
-  let r = frame.resolution;
-  return vec2f(p.x, -p.y) * min(r.x, r.y) / r + 0.5;
+let r = frame.resolution;
+return vec2f(p.x, -p.y) * min(r.x, r.y) / r + 0.5;
 }
 
 // The four bright colours in a ring, mixed as light.
 fn dye(x: f32, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f {
-  let k = fract(x) * 4.0;
-  let f = smoothstep(0.1, 0.9, fract(k));
-  if (k < 1.0) { return mix(a, b, f); }
-  if (k < 2.0) { return mix(b, c, f); }
-  if (k < 3.0) { return mix(c, d, f); }
-  return mix(d, a, f);
+let k = fract(x) * 4.0;
+let f = smoothstep(0.1, 0.9, fract(k));
+if (k < 1.0) { return mix(a, b, f); }
+if (k < 2.0) { return mix(b, c, f); }
+if (k < 3.0) { return mix(c, d, f); }
+return mix(d, a, f);
 }
 
 // A colour of the palette, drawn towards the cover's: by `near` in full, and it stays as strong as it was. A cover without
 // colour (grey, or none at all) draws nothing.
 fn drawn(own: vec3f, to: vec3f, near: f32) -> vec3f {
-  let a = srgb_to_oklab(own);
-  let k = near * smoothstep(0.02, 0.07, length(to.yz));
-  let ab = mix(a.yz, to.yz, k);
-  let much = mix(length(a.yz), length(to.yz), k);
-  // Of opposite colours grey would be left: half of what is lost comes back.
-  let back = mix(length(ab), much, 0.5) / max(length(ab), 0.02);
-  return max(oklab_to_linear(vec3f(mix(a.x, to.x, k * 0.8), ab * back)), vec3f(0.0));
+let a = srgb_to_oklab(own);
+let k = near * smoothstep(0.02, 0.07, length(to.yz));
+let ab = mix(a.yz, to.yz, k);
+let much = mix(length(a.yz), length(to.yz), k);
+// Of opposite colours grey would be left: half of what is lost comes back.
+let back = mix(length(ab), much, 0.5) / max(length(ab), 0.02);
+return max(oklab_to_linear(vec3f(mix(a.x, to.x, k * 0.8), ab * back)), vec3f(0.0));
 }
 
 // The alpha of a picture is the height of the liquid there; the colours are made from it anew each time, so they never
 // turn to mud.
 fn height(p: vec2f) -> f32 {
-  return last(to_uv(p)).a;
+return last(to_uv(p)).a;
 }
 
 // Two noises at once, from the same corners: gnoise3 twice costs twice as much.
 fn corner(i: vec3f, f: vec3f) -> vec2f {
-  let g = hash33(i) * 2.0 - 1.0;
-  let n = g / max(length(g), 0.0001);
-  return vec2f(dot(n, f), dot(n.yzx * vec3f(-1.0, 1.0, 1.0), f));
+let g = hash33(i) * 2.0 - 1.0;
+let n = g / max(length(g), 0.0001);
+return vec2f(dot(n, f), dot(n.yzx * vec3f(-1.0, 1.0, 1.0), f));
 }
 fn twin(p: vec3f) -> vec2f {
-  let i = floor(p);
-  let f = p - i;
-  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  let e = vec2f(0.0, 1.0);
-  let near = mix(mix(corner(i, f), corner(i + e.yxx, f - e.yxx), u.x), mix(corner(i + e.xyx, f - e.xyx), corner(i + e.yyx, f - e.yyx), u.x), u.y);
-  let far = mix(mix(corner(i + e.xxy, f - e.xxy), corner(i + e.yxy, f - e.yxy), u.x), mix(corner(i + e.xyy, f - e.xyy), corner(i + e.yyy, f - e.yyy), u.x), u.y);
-  return mix(near, far, u.z);
+let i = floor(p);
+let f = p - i;
+let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+let e = vec2f(0.0, 1.0);
+let near = mix(mix(corner(i, f), corner(i + e.yxx, f - e.yxx), u.x), mix(corner(i + e.xyx, f - e.xyx), corner(i + e.yyx, f - e.yyx), u.x), u.y);
+let far = mix(mix(corner(i + e.xxy, f - e.xxy), corner(i + e.yxy, f - e.yxy), u.x), mix(corner(i + e.xyy, f - e.xyy), corner(i + e.yyy, f - e.yyy), u.x), u.y);
+return mix(near, far, u.z);
 }
 
 fn shade(uv: vec2f, px: vec2f) -> vec4f {
-  let p = aspect_uv(px);
-  let t = sound.flow;
-  let go = sound.pace * params.speed * 0.8;
-  let r = length(p);
-  let live = 0.2 + 0.8 * sound.loudness * sound.alive;
+let p = aspect_uv(px);
+let t = sound.flow;
+let go = sound.pace * params.speed * 0.8;
+let r = length(p);
+let live = 0.2 + 0.8 * sound.loudness * sound.alive;
 
-  // Seconds since the drop, and the wave that runs out from it.
-  let since = -1.1 * log(max(sound.drop, 0.0001));
-  let front = r - since * 0.9;
-  let shock = (exp(-front * front * 700.0) + 0.35 * exp(-max(-front, 0.0) * 7.0) * step(front, 0.0)) * smoothstep(0.03, 0.2, sound.drop);
+// Seconds since the drop, and the wave that runs out from it.
+let since = -1.1 * log(max(sound.drop, 0.0001));
+let front = r - since * 0.9;
+let shock = (exp(-front * front * 700.0) + 0.35 * exp(-max(-front, 0.0) * 7.0) * step(front, 0.0)) * smoothstep(0.03, 0.2, sound.drop);
 
-  // Where the liquid here was a picture ago: nearer the middle, a little turned, pushed about by slow currents.
-  let eye = 0.07 * vec2f(sin(t * 0.31), cos(t * 0.23));
-  var q = p - eye;
-  let near = length(q);
-  q *= 1.0 - (0.0035 + 0.010 * sound.bass_slow + 0.014 * sound.bass * sound.bass) * live * go - shock * 0.05 * sound.pace;
-  q = rot2(q, (0.011 * sin(t * 0.17) + 0.006 * sin(sound.beats * PI * 0.125)) * params.swirl * go * live * (1.4 - near));
-  q += eye;
-  let s = p * 2.1;
-  let push = twin(vec3f(s, t * 0.16));
-  let fine = twin(vec3f(s * 2.7 + push * 2.0, t * 0.3 + 9.0));
-  q += (push * 0.0085 + fine * 0.0050 * (0.4 + sound.mid_slow)) * live * go * params.swirl;
+// Where the liquid here was a picture ago: nearer the middle, a little turned, pushed about by slow currents.
+let eye = 0.07 * vec2f(sin(t * 0.31), cos(t * 0.23));
+var q = p - eye;
+let near = length(q);
+q *= 1.0 - (0.0035 + 0.010 * sound.bass_slow + 0.014 * sound.bass * sound.bass) * live * go - shock * 0.05 * sound.pace;
+q = rot2(q, (0.011 * sin(t * 0.17) + 0.006 * sin(sound.beats * PI * 0.125)) * params.swirl * go * live * (1.4 - near));
+q += eye;
+let s = p * 2.1;
+let push = twin(vec3f(s, t * 0.16));
+let fine = twin(vec3f(s * 2.7 + push * 2.0, t * 0.3 + 9.0));
+q += (push * 0.0085 + fine * 0.0050 * (0.4 + sound.mid_slow)) * live * go * params.swirl;
 
-  // Near things pull together, far ones push apart: this is what makes folds and drops out of a blur. The wide blur is a
-  // smaller copy of the picture, so it costs little.
-  let size = 0.008 + 0.0075 * r;
-  let h0 = height(q);
-  let close = glow(to_uv(q), size).a;
-  let wide = glow(to_uv(q), size * 5.0).a;
-  var h = mix(h0, close, 0.35 * min(go, 1.5));
-  h += (close - wide) * (0.10 + 0.16 * params.folds) * min(go, 1.5);
-  h = mix(h, 0.5 + 0.5 * tanh((h - 0.5) * 2.4), 0.05 * go);
+// Near things pull together, far ones push apart: this is what makes folds and drops out of a blur. The wide blur is a
+// smaller copy of the picture, so it costs little.
+let size = 0.008 + 0.0075 * r;
+let h0 = height(q);
+let close = glow(to_uv(q), size).a;
+let wide = glow(to_uv(q), size * 5.0).a;
+var h = mix(h0, close, 0.35 * min(go, 1.5));
+h += (close - wide) * (0.10 + 0.16 * params.folds) * min(go, 1.5);
+h = mix(h, 0.5 + 0.5 * tanh((h - 0.5) * 2.4), 0.05 * go);
 
-  // What the music pours in: a ring bent by the waveform, and arms for the spectrum.
-  let a = atan2(p.y - eye.y, p.x - eye.x);
-  let turn = a / TAU + 0.5;
-  let sway = 0.5 - 0.5 * cos(turn * TAU);
-  let ring = 0.085 + 0.055 * sound.bass + 0.085 * wave(turn) * sway;
-  let line = smoothstep(0.012, 0.0, abs(near - ring) - 0.002);
-  let arms = 3.0 + floor((sound.beats / 32.0) % 3.0);
-  let fan = abs(fract(turn * arms + t * 0.05) * 2.0 - 1.0);
-  let petal = smoothstep(0.10, 0.0, abs(near - 0.10 - 0.30 * spectrum(fan * 0.85) * sway)) * smoothstep(0.9, 0.2, fan);
-  let odd = f32(i32(floor(sound.beats)) % 2) * 2.0 - 1.0;
-  h += (line * (0.16 + 0.25 * sound.beat) * odd + petal * 0.035 * odd * sound.mid) * sound.alive * sound.pace;
-  // Without music it still breathes.
-  h += 0.010 * gnoise3(vec3f(p * 3.0, frame.time * 0.1)) * sound.pace;
-  h += shock * 0.10 * sound.pace;
-  h = clamp(h, 0.0, 1.0);
+// What the music pours in: a ring bent by the waveform, and arms for the spectrum.
+let a = atan2(p.y - eye.y, p.x - eye.x);
+let turn = a / TAU + 0.5;
+let sway = 0.5 - 0.5 * cos(turn * TAU);
+let ring = 0.085 + 0.055 * sound.bass + 0.085 * wave(turn) * sway;
+let line = smoothstep(0.012, 0.0, abs(near - ring) - 0.002);
+let arms = 3.0 + floor((sound.beats / 32.0) % 3.0);
+let fan = abs(fract(turn * arms + t * 0.05) * 2.0 - 1.0);
+let petal = smoothstep(0.10, 0.0, abs(near - 0.10 - 0.30 * spectrum(fan * 0.85) * sway)) * smoothstep(0.9, 0.2, fan);
+let odd = f32(i32(floor(sound.beats)) % 2) * 2.0 - 1.0;
+h += (line * (0.16 + 0.25 * sound.beat) * odd + petal * 0.035 * odd * sound.mid) * sound.alive * sound.pace;
+// Without music it still breathes.
+h += 0.010 * gnoise3(vec3f(p * 3.0, frame.time * 0.1)) * sound.pace;
+h += shock * 0.10 * sound.pace;
+h = clamp(h, 0.0, 1.0);
 
-  // The surface: a broad slope makes it round, a fine one gives it edges, and both catch the light.
-  let e = 0.004;
-  let fine_ = vec2f(height(p + vec2f(e, 0.0)) - height(p - vec2f(e, 0.0)), height(p + vec2f(0.0, e)) - height(p - vec2f(0.0, e)));
-  let w = size * 3.2;
-  let broad = vec2f(
-    glow(to_uv(p + vec2f(w, 0.0)), w).a - glow(to_uv(p - vec2f(w, 0.0)), w).a,
-    glow(to_uv(p + vec2f(0.0, w)), w).a - glow(to_uv(p - vec2f(0.0, w)), w).a);
-  let n = normalize(vec3f(-fine_ * 3.0 - broad * 2.1, 1.0));
-  let lamp = normalize(vec3f(0.6 * sin(t * 0.2), 0.8, 0.6));
-  let light = max(dot(n, lamp), 0.0);
-  let gloss = pow(max(dot(n, normalize(lamp + vec3f(0.0, 0.0, 1.0))), 0.0), 90.0);
-  let rim = pow(1.0 - n.z, 1.5);
+// The surface: a broad slope makes it round, a fine one gives it edges, and both catch the light.
+let e = 0.004;
+let fine_ = vec2f(height(p + vec2f(e, 0.0)) - height(p - vec2f(e, 0.0)), height(p + vec2f(0.0, e)) - height(p - vec2f(0.0, e)));
+let w = size * 3.2;
+let broad = vec2f(
+glow(to_uv(p + vec2f(w, 0.0)), w).a - glow(to_uv(p - vec2f(w, 0.0)), w).a,
+glow(to_uv(p + vec2f(0.0, w)), w).a - glow(to_uv(p - vec2f(0.0, w)), w).a);
+let n = normalize(vec3f(-fine_ * 3.0 - broad * 2.1, 1.0));
+let lamp = normalize(vec3f(0.6 * sin(t * 0.2), 0.8, 0.6));
+let light = max(dot(n, lamp), 0.0);
+let gloss = pow(max(dot(n, normalize(lamp + vec3f(0.0, 0.0, 1.0))), 0.0), 90.0);
+let rim = pow(1.0 - n.z, 1.5);
 
-  // Dark in the valleys, one colour on the hills, the next one where they are steep.
-  let place = r * 0.34 - t * 0.03 + 0.12 * push.x + sound.beats / 80.0
-    + 0.16 * (sound.part - 1.0 + smoothstep(0.0, 4.0, -1.4 * log(max(sound.turn, 0.0001))));
-  // Its own colours, related to the cover: the hot one becomes the cover's, the others go a part of the way.
-  let to = srgb_to_oklab(params.cover_ink);
-  // A cover much like the gold is in the palette already: then the hot one stays more its own.
-  let like = 1.0 - smoothstep(0.03, 0.12, length(to.yz - srgb_to_oklab(params.gold).yz));
-  let hot = drawn(params.hot, to, min(params.cover * mix(1.9, 0.5, like), 1.0));
-  let tinted = smoothstep(0.02, 0.07, length(to.yz));
-  let dim = 1.0 - 0.7 * params.cover * tinted * (1.0 - like);
-  let gold = drawn(params.gold, to, params.cover * 0.8) * dim;
-  let sea = drawn(params.sea, to, params.cover * 0.8) * dim;
-  let violet = drawn(params.violet, to, params.cover * 0.8) * dim;
-  let night = mix(srgb_to_linear(params.night), srgb_to_linear(params.cover_dark), params.cover * 1.3 * tinted);
-  let deep = glow(to_uv(p), w).a;
-  let hill = smoothstep(0.30, 0.78, h);
-  var c = mix(night * (0.35 + 0.9 * deep), dye(place + 0.13 * deep, hot, gold, sea, violet), hill) * (0.12 + 1.25 * light * light);
-  // Thin rings along the shores, like in agate.
-  let shore = deep * (1.0 - deep) * 4.0;
-  let vein = pow(0.5 + 0.5 * cos((deep + 0.15 * h) * TAU * 7.0 - t * 2.0), 6.0);
-  c += dye(place + 0.40 + deep * 0.3, hot, gold, sea, violet) * vein * shore * (0.10 + 0.5 * sound.mid_slow) * 0.8;
-  c += dye(place + 0.30, hot, gold, sea, violet) * rim * 1.5 * (0.25 + 0.75 * hill);
-  c *= 0.26 + 0.45 * sound.alive * smoothstep(0.0, 0.8, sound.mid_slow + sound.bass_slow) + 0.12 * sound.bass_slow;
-  // Deep in the tunnel it is dark, and towards the edges too.
-  c *= smoothstep(-0.02, 0.26, near) * (1.0 - 0.6 * smoothstep(0.40, 1.15, r));
-  c += dye(place + 0.2, hot, gold, sea, violet) * line * (0.25 + 1.5 * sound.beat) * sound.alive;
-  c += mix(vec3f(1.0), dye(place + 0.30, hot, gold, sea, violet), 0.3) * gloss * 0.8 * params.shine * (0.25 + 0.75 * sound.alive) * smoothstep(0.05, 0.3, near);
-  c += mix(vec3f(1.0), dye(place, hot, gold, sea, violet), 0.5) * shock * 0.8;
-  c += srgb_to_linear(glow(uv, 0.04).rgb) * 0.12 + srgb_to_linear(glow(uv, 0.2).rgb) * 0.12;
-  // A little more colour than light has by itself.
-  c = max(mix(vec3f(luma(c)), c, 1.22), vec3f(0.0));
-  c = c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14);
-  return vec4f(mix(linear_to_srgb(c), last(to_uv(q)).rgb, pow(0.35, sound.pace)), h);
+// Dark in the valleys, one colour on the hills, the next one where they are steep.
+let place = r * 0.34 - t * 0.03 + 0.12 * push.x + sound.beats / 80.0
++ 0.16 * (sound.part - 1.0 + smoothstep(0.0, 4.0, -1.4 * log(max(sound.turn, 0.0001))));
+// Its own colours, related to the cover: the hot one becomes the cover's, the others go a part of the way.
+let to = srgb_to_oklab(params.cover_ink);
+// A cover much like the gold is in the palette already: then the hot one stays more its own.
+let like = 1.0 - smoothstep(0.03, 0.12, length(to.yz - srgb_to_oklab(params.gold).yz));
+let hot = drawn(params.hot, to, min(params.cover * mix(1.9, 0.5, like), 1.0));
+let tinted = smoothstep(0.02, 0.07, length(to.yz));
+let dim = 1.0 - 0.7 * params.cover * tinted * (1.0 - like);
+let gold = drawn(params.gold, to, params.cover * 0.8) * dim;
+let sea = drawn(params.sea, to, params.cover * 0.8) * dim;
+let violet = drawn(params.violet, to, params.cover * 0.8) * dim;
+let night = mix(srgb_to_linear(params.night), srgb_to_linear(params.cover_dark), params.cover * 1.3 * tinted);
+let deep = glow(to_uv(p), w).a;
+let hill = smoothstep(0.30, 0.78, h);
+var c = mix(night * (0.35 + 0.9 * deep), dye(place + 0.13 * deep, hot, gold, sea, violet), hill) * (0.12 + 1.25 * light * light);
+// Thin rings along the shores, like in agate.
+let shore = deep * (1.0 - deep) * 4.0;
+let vein = pow(0.5 + 0.5 * cos((deep + 0.15 * h) * TAU * 7.0 - t * 2.0), 6.0);
+c += dye(place + 0.40 + deep * 0.3, hot, gold, sea, violet) * vein * shore * (0.10 + 0.5 * sound.mid_slow) * 0.8;
+c += dye(place + 0.30, hot, gold, sea, violet) * rim * 1.5 * (0.25 + 0.75 * hill);
+c *= 0.26 + 0.45 * sound.alive * smoothstep(0.0, 0.8, sound.mid_slow + sound.bass_slow) + 0.12 * sound.bass_slow;
+// Deep in the tunnel it is dark, and towards the edges too.
+c *= smoothstep(-0.02, 0.26, near) * (1.0 - 0.6 * smoothstep(0.40, 1.15, r));
+c += dye(place + 0.2, hot, gold, sea, violet) * line * (0.25 + 1.5 * sound.beat) * sound.alive;
+c += mix(vec3f(1.0), dye(place + 0.30, hot, gold, sea, violet), 0.3) * gloss * 0.8 * params.shine * (0.25 + 0.75 * sound.alive) * smoothstep(0.05, 0.3, near);
+c += mix(vec3f(1.0), dye(place, hot, gold, sea, violet), 0.5) * shock * 0.8;
+c += srgb_to_linear(glow(uv, 0.04).rgb) * 0.12 + srgb_to_linear(glow(uv, 0.2).rgb) * 0.12;
+// A little more colour than light has by itself.
+c = max(mix(vec3f(luma(c)), c, 1.22), vec3f(0.0));
+c = c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14);
+return vec4f(mix(linear_to_srgb(c), last(to_uv(q)).rgb, pow(0.35, sound.pace)), h);
 }
 "#
 
@@ -551,21 +551,21 @@ priv const TUNNEL: str = r#"// @shader name("Tunnel")
 // @about("A flight through a tunnel without an end. Every kick is a wave of light that runs ahead through its lamps; louder music flies faster, and each part of the song has lamps of its own.")
 struct Params {
   // @color default(var(--cover-1, #ff2a3c)) label("Lamps")
-  one: vec3f,
+one: vec3f,
   // @color default(var(--cover-2, #5a7dff)) label("Other lamps")
-  two: vec3f,
+two: vec3f,
   // @range(0.3, 2) step(0.05) default(1) label("Speed")
-  speed: f32,
+speed: f32,
   // @range(0, 2) step(0.05) default(1) label("Curves")
-  curve: f32,
+curve: f32,
   // @range(0, 2) step(0.05) default(1) label("Glow")
-  bloom: f32,
+bloom: f32,
   // @range(0, 1) step(0.05) default(0.5) label("Concrete")
-  wall: f32,
+wall: f32,
   // @range(0, 1) step(0.05) default(0.5) label("Softness")
-  soft: f32,
+soft: f32,
   // @range(0, 1) step(0.05) default(0.6) label("Grain")
-  film: f32,
+film: f32,
 }
 
 const GAP = 2.6;
@@ -575,155 +575,155 @@ fn since(signal: f32) -> f32 { return -0.5 * log(max(signal, 0.000001)); }
 
 // The middle of the tunnel at depth `z`.
 fn middle(z: f32) -> vec2f {
-  return params.curve * vec2f(1.35 * sin(z * 0.047) + 0.55 * sin(z * 0.113 + 1.0), 0.62 * sin(z * 0.061 + 2.0));
+return params.curve * vec2f(1.35 * sin(z * 0.047) + 0.55 * sin(z * 0.113 + 1.0), 0.62 * sin(z * 0.061 + 2.0));
 }
 
 // Vivid, and never darker than a lamp may be.
 fn lamp(c: vec3f) -> vec3f {
-  let l = srgb_to_linear(c);
-  let top = max(max(l.x, l.y), max(l.z, 0.02));
-  let v = l / top;
-  let low = min(min(v.x, v.y), v.z);
-  return max(mix(vec3f(low), v, 1.25), vec3f(0.012));
+let l = srgb_to_linear(c);
+let top = max(max(l.x, l.y), max(l.z, 0.02));
+let v = l / top;
+let low = min(min(v.x, v.y), v.z);
+return max(mix(vec3f(low), v, 1.25), vec3f(0.012));
 }
 
 // Follows a ray to the wall or the floor, in `most` steps. Answers how far, and 1 for the floor. With `sunk` over 0 the floor
 // is that much lower: a mirrored look starts on it, and would get stuck there.
 fn reach(from_: vec3f, way: vec3f, sunk: f32, most: i32) -> vec2f {
-  var t = 0.02;
-  var ground = 0.0;
-  for (var i = 0; i < 34; i++) {
-    let q = from_ + way * t;
-    let c = q.xy - middle(q.z);
-    let wall = 1.0 - length(c);
-    let low = c.y + FLOOR + sunk;
-    let d = min(wall, low);
-    ground = select(0.0, 1.0, low < wall);
-    if (i >= most || d < 0.0012 * t + 0.0004 || t > 62.0) { break; }
-    t += d * 0.96;
-  }
-  return vec2f(t, ground);
+var t = 0.02;
+var ground = 0.0;
+for (var i = 0; i < 34; i++) {
+let q = from_ + way * t;
+let c = q.xy - middle(q.z);
+let wall = 1.0 - length(c);
+let low = c.y + FLOOR + sunk;
+let d = min(wall, low);
+ground = select(0.0, 1.0, low < wall);
+if (i >= most || d < 0.0012 * t + 0.0004 || t > 62.0) { break; }
+t += d * 0.96;
+}
+return vec2f(t, ground);
 }
 
 // A line `half_` wide to each side, as sharp as pixels of the size `foot` can show it; thinner than one, it is dimmer.
 fn drawn(away: f32, half_: f32, foot: f32) -> f32 {
-  let f = max(foot, 0.0005);
-  let hard = clamp((half_ + 0.5 * f - abs(away)) / f, 0.0, 1.0) * min(2.0 * half_ / f, 1.0);
-  let w = max(half_ * 1.15, f * 0.75);
-  return mix(hard, exp(-pow(away / w, 2.0)) * half_ * 1.15 / w, params.soft);
+let f = max(foot, 0.0005);
+let hard = clamp((half_ + 0.5 * f - abs(away)) / f, 0.0, 1.0) * min(2.0 * half_ / f, 1.0);
+let w = max(half_ * 1.15, f * 0.75);
+return mix(hard, exp(-pow(away / w, 2.0)) * half_ * 1.15 / w, params.soft);
 }
 
 // The light at a place on the wall. Where no lamp is near it is black.
 fn wall_light(q: vec3f, eye: f32, foot: f32, kind: i32, a: vec3f, b: vec3f, mirrored: bool) -> vec3f {
-  let c = q.xy - middle(q.z);
-  let ang = atan2(c.x, c.y);
-  let far = max(q.z - eye, 0.0);
-  var z = q.z;
-  if (kind == 2) { z += ang / TAU * GAP; }
-  let n = floor(z / GAP + 0.5);
-  let dz = z - n * GAP;
-  // A wave that left here a moment ago is that far ahead now.
-  let ago = min(far / 26.0, 2.6);
-  let beat = past(0.03, ago);
-  let hit = clamp((beat - past(0.03, ago + 0.12)) * 3.6, 0.0, 1.0);
-  var on = 0.10 + 0.55 * beat * beat + 1.9 * hit + 0.8 * sound.drop;
-  on *= sound.alive * 0.92 + 0.08;
-  let ink = select(a, b, i32(abs(n)) % 4 == 3);
-  var line = 0.0;
-  // How far the lamp is, for its shine.
-  var off = abs(dz);
-  if (kind == 3) {
-    // Tubes along the way, in pieces.
-    let side = abs(abs(ang) - 0.88);
-    line = drawn(side, 0.016, foot * 0.6) * clamp((1.05 - abs(dz)) / max(foot, 0.01) + 0.5, 0.0, 1.0);
-    off = length(vec2f(side, max(abs(dz) - 1.05, 0.0)));
-  } else {
-    line = drawn(dz, 0.026, foot);
-    if (kind == 1) {
-      // Pieces of a ring, somewhere else each time.
-      let mid = (hash11(n * 0.371 + 2.0) - 0.5) * 4.2;
-      let past_ = max(abs(fract((ang - mid) / TAU + 0.5) - 0.5) * TAU - 0.92, 0.0);
-      line *= clamp(1.0 - past_ / max(foot, 0.01), 0.0, 1.0);
-      off = length(vec2f(dz, past_));
-    }
-  }
-  // Pixels wider than the shine see their share of it.
-  var shine = (0.50 * exp(-off * 28.0) + 0.040 * exp(-off * 9.0)) / (1.0 + foot * 9.0);
-  shine += params.soft * 0.10 * exp(-off * 7.0) / (1.0 + foot * 6.0);
-  // Concrete: rings of it with seams, stains and pores, seen only where a lamp is near. In the wet floor it is too faint.
-  let lit = params.wall * (0.075 * exp(-off * 2.6) + 0.006);
-  if (lit * on > 0.0015 && !mirrored) {
-    var rough = 0.0;
-    if (foot < 0.16) { rough = 0.55 * gnoise(vec2f(ang * 5.0, q.z * 2.3)); }
-    if (foot < 0.09) { rough += 0.55 * gnoise(vec2f(ang * 24.0, q.z * 11.0)) * smoothstep(0.09, 0.01, foot); }
-    let seam = smoothstep(0.022 + foot, 0.0, abs(abs(dz) - GAP * 0.5)) + 0.6 * smoothstep(0.014 + foot, 0.0, abs(fract(ang / TAU * 8.0 + 0.5 * f32(i32(abs(n)) % 2)) - 0.5) * TAU / 8.0);
-    shine += lit * max(1.0 + 1.5 * rough, 0.0) * (1.0 - 0.75 * min(seam, 1.0));
-  }
-  var col = (ink * 5.5 + vec3f(1.6) * on) * line * on + ink * shine * on * params.bloom;
-  // Two thin lines that lead the way.
-  let rail = abs(abs(ang) - 1.93);
-  col += mix(b, vec3f(1.0), 0.25) * (drawn(rail, 0.006, foot * 0.6) + 0.03 * exp(-rail * 40.0) * params.bloom) * (0.35 + 1.4 * past(0.5, ago * 0.8));
-  return col * exp(-far * 0.022);
+let c = q.xy - middle(q.z);
+let ang = atan2(c.x, c.y);
+let far = max(q.z - eye, 0.0);
+var z = q.z;
+if (kind == 2) { z += ang / TAU * GAP; }
+let n = floor(z / GAP + 0.5);
+let dz = z - n * GAP;
+// A wave that left here a moment ago is that far ahead now.
+let ago = min(far / 26.0, 2.6);
+let beat = past(0.03, ago);
+let hit = clamp((beat - past(0.03, ago + 0.12)) * 3.6, 0.0, 1.0);
+var on = 0.10 + 0.55 * beat * beat + 1.9 * hit + 0.8 * sound.drop;
+on *= sound.alive * 0.92 + 0.08;
+let ink = select(a, b, i32(abs(n)) % 4 == 3);
+var line = 0.0;
+// How far the lamp is, for its shine.
+var off = abs(dz);
+if (kind == 3) {
+// Tubes along the way, in pieces.
+let side = abs(abs(ang) - 0.88);
+line = drawn(side, 0.016, foot * 0.6) * clamp((1.05 - abs(dz)) / max(foot, 0.01) + 0.5, 0.0, 1.0);
+off = length(vec2f(side, max(abs(dz) - 1.05, 0.0)));
+} else {
+line = drawn(dz, 0.026, foot);
+if (kind == 1) {
+// Pieces of a ring, somewhere else each time.
+let mid = (hash11(n * 0.371 + 2.0) - 0.5) * 4.2;
+let past_ = max(abs(fract((ang - mid) / TAU + 0.5) - 0.5) * TAU - 0.92, 0.0);
+line *= clamp(1.0 - past_ / max(foot, 0.01), 0.0, 1.0);
+off = length(vec2f(dz, past_));
+}
+}
+// Pixels wider than the shine see their share of it.
+var shine = (0.50 * exp(-off * 28.0) + 0.040 * exp(-off * 9.0)) / (1.0 + foot * 9.0);
+shine += params.soft * 0.10 * exp(-off * 7.0) / (1.0 + foot * 6.0);
+// Concrete: rings of it with seams, stains and pores, seen only where a lamp is near. In the wet floor it is too faint.
+let lit = params.wall * (0.075 * exp(-off * 2.6) + 0.006);
+if (lit * on > 0.0015 && !mirrored) {
+var rough = 0.0;
+if (foot < 0.16) { rough = 0.55 * gnoise(vec2f(ang * 5.0, q.z * 2.3)); }
+if (foot < 0.09) { rough += 0.55 * gnoise(vec2f(ang * 24.0, q.z * 11.0)) * smoothstep(0.09, 0.01, foot); }
+let seam = smoothstep(0.022 + foot, 0.0, abs(abs(dz) - GAP * 0.5)) + 0.6 * smoothstep(0.014 + foot, 0.0, abs(fract(ang / TAU * 8.0 + 0.5 * f32(i32(abs(n)) % 2)) - 0.5) * TAU / 8.0);
+shine += lit * max(1.0 + 1.5 * rough, 0.0) * (1.0 - 0.75 * min(seam, 1.0));
+}
+var col = (ink * 5.5 + vec3f(1.6) * on) * line * on + ink * shine * on * params.bloom;
+// Two thin lines that lead the way.
+let rail = abs(abs(ang) - 1.93);
+col += mix(b, vec3f(1.0), 0.25) * (drawn(rail, 0.006, foot * 0.6) + 0.03 * exp(-rail * 40.0) * params.bloom) * (0.35 + 1.4 * past(0.5, ago * 0.8));
+return col * exp(-far * 0.022);
 }
 
 fn shade(uv: vec2f, px: vec2f) -> vec4f {
-  let p = aspect_uv(px);
-  let dot_ = 1.0 / min(frame.resolution.x, frame.resolution.y);
-  let kick = since(sound.kick);
-  let part = i32(sound.part + 0.5);
+let p = aspect_uv(px);
+let dot_ = 1.0 / min(frame.resolution.x, frame.resolution.y);
+let kick = since(sound.kick);
+let part = i32(sound.part + 0.5);
 
-  // The flight: runs with the loudness, and each kick gives a push.
-  let push = sound.kicks - exp(-kick * 5.0);
-  let eye_z = (sound.flow * 6.5 + frame.time * 1.6 + push * 0.55) * params.speed;
-  let at = middle(eye_z);
-  let ahead = middle(eye_z + 5.0) - at;
-  let look = normalize(vec3f(ahead * 0.85, 5.0));
-  let lean = -ahead.x * 0.055 + 0.02 * sin(frame.time * 0.31);
-  let q = rot2(p, lean);
-  let right = normalize(vec3f(look.z, 0.0, -look.x));
-  let up = cross(look, right);
-  let zoom = 0.80 - 0.05 * exp(-kick * 7.0) * sound.alive - 0.07 * sound.drop;
-  let way = normalize(look * zoom + right * q.x + up * q.y);
-  let from_ = vec3f(at + vec2f(0.0, -0.06), eye_z);
+// The flight: runs with the loudness, and each kick gives a push.
+let push = sound.kicks - exp(-kick * 5.0);
+let eye_z = (sound.flow * 6.5 + frame.time * 1.6 + push * 0.55) * params.speed;
+let at = middle(eye_z);
+let ahead = middle(eye_z + 5.0) - at;
+let look = normalize(vec3f(ahead * 0.85, 5.0));
+let lean = -ahead.x * 0.055 + 0.02 * sin(frame.time * 0.31);
+let q = rot2(p, lean);
+let right = normalize(vec3f(look.z, 0.0, -look.x));
+let up = cross(look, right);
+let zoom = 0.80 - 0.05 * exp(-kick * 7.0) * sound.alive - 0.07 * sound.drop;
+let way = normalize(look * zoom + right * q.x + up * q.y);
+let from_ = vec3f(at + vec2f(0.0, -0.06), eye_z);
 
-  let kind = ((part % 4) + 4) % 4;
-  let a = lamp(select(params.one, params.two, part % 2 != 0));
-  let b = lamp(select(params.two, params.one, part % 2 != 0));
+let kind = ((part % 4) + 4) % 4;
+let a = lamp(select(params.one, params.two, part % 2 != 0));
+let b = lamp(select(params.two, params.one, part % 2 != 0));
 
-  let r = reach(from_, way, 0.0, 34);
-  var hit = from_ + way * r.x;
-  let c = hit.xy - middle(hit.z);
-  // How long a pixel is on the wall there.
-  let slope = max(length(way.xy - (middle(hit.z + 0.1) - middle(hit.z)) * 10.0 * way.z), 0.03);
-  let foot = r.x * dot_ * 1.25 / slope;
-  var col = vec3f(0.0);
-  if (r.y < 0.5) {
-    col = wall_light(hit, eye_z, foot, kind, a, b, false);
-  } else {
-    // A wet floor: it shows the lamps once more, with slow ripples in it. It rises and falls with the tunnel, and so does
-    // what it mirrors.
-    let calm = 1.0 / (1.0 + r.x * 0.16);
-    let ripple = vec2f(sin(hit.z * 4.1 + 2.0 * sin(hit.x * 3.3)) + 0.6 * sin(hit.z * 9.7 - hit.x * 5.0 + 1.0),
-      sin(hit.x * 7.0 + 1.5 * sin(hit.z * 2.3)) + 0.5 * sin(hit.z * 6.3 + 2.0)) * vec2f(0.0060, 0.0085) * calm;
-    let tilt = params.curve * 0.03782 * cos(hit.z * 0.061 + 2.0);
-    let flat_ = normalize(vec3f(ripple.x, 1.0, ripple.y - tilt));
-    let back = reflect(way, flat_);
-    let s = reach(hit, back, 1.0, 18);
-    let there = hit + back * s.x;
-    let shine = pow(1.0 - clamp(back.y, 0.0, 1.0), 3.0);
-    let wet = 0.72 + 0.28 * sin(hit.x * 1.3 + 1.7 * sin(hit.z * 0.43));
-    // What lies under the floor is not mirrored.
-    let over = there.y - middle(there.z).y + FLOOR;
-    let clear_ = mix(1.0, smoothstep(-0.02, 0.12, over), smoothstep(0.8, 3.5, s.x));
-    col = wall_light(there, eye_z, (r.x + s.x) * dot_ * 1.4 / slope, kind, a, b, true) * mix(0.10, 0.62, shine) * wet * clear_;
-  }
-  col = vec3f(1.0) - exp(-col * 1.35);
-  let far = length((uv - 0.5) * vec2f(1.0, 0.85));
-  col *= 1.0 - 0.35 * smoothstep(0.32, 0.72, far);
-  let done = linear_to_srgb(col);
-  // The grain of film: in the light, hardly in the dark.
-  let g = grain(px, 0.10) * params.film * (0.10 + 0.9 * smoothstep(0.0, 0.35, luma(done))) * (1.0 - 0.6 * smoothstep(0.6, 1.0, luma(done)));
-  return vec4f(clamp(done + g, vec3f(0.0), vec3f(1.0)), 1.0);
+let r = reach(from_, way, 0.0, 34);
+var hit = from_ + way * r.x;
+let c = hit.xy - middle(hit.z);
+// How long a pixel is on the wall there.
+let slope = max(length(way.xy - (middle(hit.z + 0.1) - middle(hit.z)) * 10.0 * way.z), 0.03);
+let foot = r.x * dot_ * 1.25 / slope;
+var col = vec3f(0.0);
+if (r.y < 0.5) {
+col = wall_light(hit, eye_z, foot, kind, a, b, false);
+} else {
+// A wet floor: it shows the lamps once more, with slow ripples in it. It rises and falls with the tunnel, and so does
+// what it mirrors.
+let calm = 1.0 / (1.0 + r.x * 0.16);
+let ripple = vec2f(sin(hit.z * 4.1 + 2.0 * sin(hit.x * 3.3)) + 0.6 * sin(hit.z * 9.7 - hit.x * 5.0 + 1.0),
+sin(hit.x * 7.0 + 1.5 * sin(hit.z * 2.3)) + 0.5 * sin(hit.z * 6.3 + 2.0)) * vec2f(0.0060, 0.0085) * calm;
+let tilt = params.curve * 0.03782 * cos(hit.z * 0.061 + 2.0);
+let flat_ = normalize(vec3f(ripple.x, 1.0, ripple.y - tilt));
+let back = reflect(way, flat_);
+let s = reach(hit, back, 1.0, 18);
+let there = hit + back * s.x;
+let shine = pow(1.0 - clamp(back.y, 0.0, 1.0), 3.0);
+let wet = 0.72 + 0.28 * sin(hit.x * 1.3 + 1.7 * sin(hit.z * 0.43));
+// What lies under the floor is not mirrored.
+let over = there.y - middle(there.z).y + FLOOR;
+let clear_ = mix(1.0, smoothstep(-0.02, 0.12, over), smoothstep(0.8, 3.5, s.x));
+col = wall_light(there, eye_z, (r.x + s.x) * dot_ * 1.4 / slope, kind, a, b, true) * mix(0.10, 0.62, shine) * wet * clear_;
+}
+col = vec3f(1.0) - exp(-col * 1.35);
+let far = length((uv - 0.5) * vec2f(1.0, 0.85));
+col *= 1.0 - 0.35 * smoothstep(0.32, 0.72, far);
+let done = linear_to_srgb(col);
+// The grain of film: in the light, hardly in the dark.
+let g = grain(px, 0.10) * params.film * (0.10 + 0.9 * smoothstep(0.0, 0.35, luma(done))) * (1.0 - 0.6 * smoothstep(0.6, 1.0, luma(done)));
+return vec4f(clamp(done + g, vec3f(0.0), vec3f(1.0)), 1.0);
 }
 "#
 
@@ -732,15 +732,15 @@ priv const BLOCKS: str = r#"// @shader name("Blocks")
 // @about("A poster of simple shapes that is laid anew all the time. Kicks turn them, snares change their colours, and each part of the song brings a new poster.")
 struct Params {
   // @color default(var(--cover-1, #e8132b)) label("Colour 1")
-  one: vec3f,
+one: vec3f,
   // @color default(var(--cover-2, #f2a71b)) label("Colour 2")
-  two: vec3f,
+two: vec3f,
   // @color default(#f1eadb) label("Paper")
-  paper: vec3f,
+paper: vec3f,
   // @color default(#141211) label("Ink")
-  ink: vec3f,
+ink: vec3f,
   // @range(2, 7) step(1) default(4) label("Rows")
-  rows: f32,
+rows: f32,
 }
 
 fn since(signal: f32) -> f32 { return -0.5 * log(max(signal, 0.000001)); }
@@ -749,89 +749,89 @@ fn snap_(age: f32) -> f32 { return 1.0 - exp(-age * 13.0) * cos(age * 17.0); }
 
 // Album colours, kept away from the paper, the ink and each other.
 fn apart(c: vec3f, light: f32) -> vec3f {
-  let o = srgb_to_oklab(c);
-  let l = clamp(o.x, light - 0.09, light + 0.09);
-  return clamp(oklab_to_srgb(vec3f(l, o.yz * 1.15)), vec3f(0.0), vec3f(1.0));
+let o = srgb_to_oklab(c);
+let l = clamp(o.x, light - 0.09, light + 0.09);
+return clamp(oklab_to_srgb(vec3f(l, o.yz * 1.15)), vec3f(0.0), vec3f(1.0));
 }
 
 fn colour(k: i32) -> vec3f {
-  let i = ((k % 4) + 4) % 4;
-  if (i == 0) { return params.paper; }
-  if (i == 1) { return apart(params.one, 0.58); }
-  if (i == 2) { return params.ink; }
-  return apart(params.two, 0.76);
+let i = ((k % 4) + 4) % 4;
+if (i == 0) { return params.paper; }
+if (i == 1) { return apart(params.one, 0.58); }
+if (i == 2) { return params.ink; }
+return apart(params.two, 0.76);
 }
 
 // How far `q` (-0.5..0.5 in its square) is from the shape; under 0 inside.
 fn shape(q: vec2f, kind: i32, swell: f32) -> f32 {
-  let c = q + vec2f(0.5);
-  if (kind == 0) { return length(c) - 1.0; }
-  if (kind == 1) { return max(length(q) - 0.5, -q.y); }
-  if (kind == 2) { return length(q) - 0.36 * swell; }
-  if (kind == 3) { return (q.x + q.y) * 0.7071; }
-  if (kind == 4) { return abs(abs(length(c) - 0.5) - 0.25) - 0.125; }
-  if (kind == 5) { return max(length(q - vec2f(0.0, 0.5)) - 0.5, 0.0) * step(0.0, q.y) + max(length(q + vec2f(0.0, 0.0)) - 0.5, 0.0) * step(q.y, 0.0); }
-  if (kind == 6) { return abs(fract(q.x * 3.0) - 0.5) / 3.0 - 0.0833; }
-  return max(length(c) - 1.0, 0.34 * (2.0 - swell) - length(c));
+let c = q + vec2f(0.5);
+if (kind == 0) { return length(c) - 1.0; }
+if (kind == 1) { return max(length(q) - 0.5, -q.y); }
+if (kind == 2) { return length(q) - 0.36 * swell; }
+if (kind == 3) { return (q.x + q.y) * 0.7071; }
+if (kind == 4) { return abs(abs(length(c) - 0.5) - 0.25) - 0.125; }
+if (kind == 5) { return max(length(q - vec2f(0.0, 0.5)) - 0.5, 0.0) * step(0.0, q.y) + max(length(q + vec2f(0.0, 0.0)) - 0.5, 0.0) * step(q.y, 0.0); }
+if (kind == 6) { return abs(fract(q.x * 3.0) - 0.5) / 3.0 - 0.0833; }
+return max(length(c) - 1.0, 0.34 * (2.0 - swell) - length(c));
 }
 
 fn shade(uv: vec2f, px: vec2f) -> vec4f {
-  let p = aspect_uv(px);
-  let turned = -1.4 * log(max(sound.turn, 0.0001));
-  let kick = since(sound.kick);
-  let snare = since(sound.snare);
-  let quiet = sound.beats * 0.5;
+let p = aspect_uv(px);
+let turned = -1.4 * log(max(sound.turn, 0.0001));
+let kick = since(sound.kick);
+let snare = since(sound.snare);
+let quiet = sound.beats * 0.5;
 
-  let cell_new = floor(p * params.rows + 100.0);
-  // A new part runs over the poster from the middle out.
-  let late = length(cell_new - 100.0) * 0.055 + 0.10 * hash12(cell_new);
-  let fresh = turned > late;
-  let seed = sound.part + select(-1.0, 0.0, fresh);
-  let grow = select(1.0, 1.0 - exp(-(turned - late) * 9.0), fresh && turned < 3.0);
+let cell_new = floor(p * params.rows + 100.0);
+// A new part runs over the poster from the middle out.
+let late = length(cell_new - 100.0) * 0.055 + 0.10 * hash12(cell_new);
+let fresh = turned > late;
+let seed = sound.part + select(-1.0, 0.0, fresh);
+let grow = select(1.0, 1.0 - exp(-(turned - late) * 9.0), fresh && turned < 3.0);
 
-  // Now and then four squares are one large one.
-  let quad = floor((p * params.rows + 100.0) * 0.5);
-  let large = hash12(quad + seed * 7.3) < 0.26;
-  let rows = select(params.rows, params.rows * 0.5, large);
-  let at = p * rows + select(100.0, 50.0, large);
-  let cell = floor(at) + select(0.0, 900.0, large);
-  let h = hash12(cell + seed * 3.7);
-  let h2 = hash12(cell * 1.7 + 41.0 + seed * 1.3);
-  let h3 = hash12(cell * 0.7 + 87.0 + seed * 2.1);
+// Now and then four squares are one large one.
+let quad = floor((p * params.rows + 100.0) * 0.5);
+let large = hash12(quad + seed * 7.3) < 0.26;
+let rows = select(params.rows, params.rows * 0.5, large);
+let at = p * rows + select(100.0, 50.0, large);
+let cell = floor(at) + select(0.0, 900.0, large);
+let h = hash12(cell + seed * 3.7);
+let h2 = hash12(cell * 1.7 + 41.0 + seed * 1.3);
+let h3 = hash12(cell * 0.7 + 87.0 + seed * 2.1);
 
-  // Turns are counted, so that a square keeps what it did.
-  let rate = 0.30 + 0.30 * h2;
-  let full = floor(sound.kicks * rate + h);
-  let was = floor((sound.kicks - 1.0) * rate + h);
-  let slow = floor(quiet * 0.35 + h3);
-  let slow_was = floor((floor(quiet) - 1.0) * 0.35 + h3);
-  let slow_now = floor(floor(quiet) * 0.35 + h3);
-  let beat_age = fract(quiet) * 120.0 / clamp(sound.tempo, 60.0, 200.0);
-  let turns = mix(was, full, snap_(kick)) + mix(slow_was, slow_now, snap_(beat_age));
-  let q = rot2(fract(at) - 0.5, turns * PI * 0.5 * select(-1.0, 1.0, h3 > 0.5));
+// Turns are counted, so that a square keeps what it did.
+let rate = 0.30 + 0.30 * h2;
+let full = floor(sound.kicks * rate + h);
+let was = floor((sound.kicks - 1.0) * rate + h);
+let slow = floor(quiet * 0.35 + h3);
+let slow_was = floor((floor(quiet) - 1.0) * 0.35 + h3);
+let slow_now = floor(floor(quiet) * 0.35 + h3);
+let beat_age = fract(quiet) * 120.0 / clamp(sound.tempo, 60.0, 200.0);
+let turns = mix(was, full, snap_(kick)) + mix(slow_was, slow_now, snap_(beat_age));
+let q = rot2(fract(at) - 0.5, turns * PI * 0.5 * select(-1.0, 1.0, h3 > 0.5));
 
-  let pick = i32(h2 * 9.99);
-  let kind = select(select(select(select(select(select(6, 7, pick == 7), 4, pick == 6), 3, pick == 5), 2, pick == 4), 1, pick == 3 || pick == 8), 0, pick < 3);
-  let swell = 1.0 + 0.28 * sound.bass * sound.alive;
-  let size = max(grow, 0.001);
-  let d = shape(q / size, kind, swell) * size;
-  let dot_ = rows / min(frame.resolution.x, frame.resolution.y);
-  let on = smoothstep(dot_ * 0.75, -dot_ * 0.75, d);
+let pick = i32(h2 * 9.99);
+let kind = select(select(select(select(select(select(6, 7, pick == 7), 4, pick == 6), 3, pick == 5), 2, pick == 4), 1, pick == 3 || pick == 8), 0, pick < 3);
+let swell = 1.0 + 0.28 * sound.bass * sound.alive;
+let size = max(grow, 0.001);
+let d = shape(q / size, kind, swell) * size;
+let dot_ = rows / min(frame.resolution.x, frame.resolution.y);
+let on = smoothstep(dot_ * 0.75, -dot_ * 0.75, d);
 
-  // A snare gives some squares other colours; they come in from one side.
-  let pace = 0.22 + 0.2 * h;
-  let c_now = i32(floor(sound.snares * pace + h3 * 9.0));
-  let c_was = i32(floor((sound.snares - 1.0) * pace + h3 * 9.0));
-  let across = smoothstep(-dot_, dot_, (1.0 - exp(-snare * 14.0)) * 1.02 - fract(at.x));
-  let base = i32(h * 11.0);
-  let back_now = base + c_now;
-  let back_was = base + c_was;
-  let step_ = 1 + i32(h2 * 17.0) % 3;
-  let back = mix(colour(back_was), colour(back_now), across);
-  let front = mix(colour(back_was + step_), colour(back_now + step_), across);
-  var c = mix(back, front, on);
-  c += grain(px, 0.018);
-  return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0);
+// A snare gives some squares other colours; they come in from one side.
+let pace = 0.22 + 0.2 * h;
+let c_now = i32(floor(sound.snares * pace + h3 * 9.0));
+let c_was = i32(floor((sound.snares - 1.0) * pace + h3 * 9.0));
+let across = smoothstep(-dot_, dot_, (1.0 - exp(-snare * 14.0)) * 1.02 - fract(at.x));
+let base = i32(h * 11.0);
+let back_now = base + c_now;
+let back_was = base + c_was;
+let step_ = 1 + i32(h2 * 17.0) % 3;
+let back = mix(colour(back_was), colour(back_now), across);
+let front = mix(colour(back_was + step_), colour(back_now + step_), across);
+var c = mix(back, front, on);
+c += grain(px, 0.018);
+return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0);
 }
 "#
 
@@ -840,164 +840,164 @@ priv const MINIMAL: str = r#"// @shader name("Minimal")
 // @about("The dot goes round once in four beats, small and pale until it has found them. The sphere is the last two seconds of sound, lows in the middle, and each line rides up it. When a new part of the song begins, the dot floods the page with its colour, and it stays until the next.")
 struct Params {
   // @color default(var(--cover-dark, #f1ece2)) label("Paper")
-  paper: vec3f,
+paper: vec3f,
   // @color default(var(--cover-1, #17171c)) label("Ink")
-  ink: vec3f,
+ink: vec3f,
   // @color default(var(--cover-2, #ff4a26)) label("Accent")
-  accent: vec3f,
+accent: vec3f,
   // @range(12, 64) step(1) default(40) label("Lines")
-  lines: f32,
+lines: f32,
   // @range(0.5, 3) step(0.05) default(1) label("Thickness")
-  thick: f32,
+thick: f32,
   // @range(0, 2) step(0.01) default(1) label("Height")
-  height: f32,
+height: f32,
 }
 
 // A hill at `x`, 0 in the middle and 1 at the end of its line, from the sound of `seconds` ago: how high it is, and how
 // steep. A smooth curve through four neighbouring bands gives both at once, exactly, without corners.
 fn hill(x: f32, open: f32, fall: f32, seconds: f32) -> vec2f {
-  let far = sqrt(x * x + 0.0009);
-  let bent = pow(far, 0.15);
-  let band = 1.26 + far * bent * 54.2;
-  let low = floor(band);
-  let f = band - low;
-  let a = past((low - 1.0) / 63.0, seconds); let b = past(low / 63.0, seconds);
-  let c = past((low + 1.0) / 63.0, seconds); let d = past((low + 2.0) / 63.0, seconds);
-  let g = 1.0 - f;
-  let v = (a * g * g * g + b * (3.0 * f * f * f - 6.0 * f * f + 4.0) + c * (3.0 * g * g * g - 6.0 * g * g + 4.0) + d * f * f * f) / 6.0;
-  let s = (-a * g * g + b * (3.0 * f * f - 4.0 * f) + c * (4.0 * g - 3.0 * g * g) + d * f * f) * 0.5;
-  // Towards the ends it lies down.
-  let high = v * v * (3.0 - 2.0 * v);
-  return vec2f(high * fall, 6.0 * v * (1.0 - v) * s * 62.33 * bent * x / far * fall - high * 2.8 * x * fall / open);
+let far = sqrt(x * x + 0.0009);
+let bent = pow(far, 0.15);
+let band = 1.26 + far * bent * 54.2;
+let low = floor(band);
+let f = band - low;
+let a = past((low - 1.0) / 63.0, seconds); let b = past(low / 63.0, seconds);
+let c = past((low + 1.0) / 63.0, seconds); let d = past((low + 2.0) / 63.0, seconds);
+let g = 1.0 - f;
+let v = (a * g * g * g + b * (3.0 * f * f * f - 6.0 * f * f + 4.0) + c * (3.0 * g * g * g - 6.0 * g * g + 4.0) + d * f * f * f) / 6.0;
+let s = (-a * g * g + b * (3.0 * f * f - 4.0 * f) + c * (4.0 * g - 3.0 * g * g) + d * f * f) * 0.5;
+// Towards the ends it lies down.
+let high = v * v * (3.0 - 2.0 * v);
+return vec2f(high * fall, 6.0 * v * (1.0 - v) * s * 62.33 * bent * x / far * fall - high * 2.8 * x * fall / open);
 }
 // How far `p` is from the straight piece between the middle and `b`.
 fn to_piece(p: vec2f, b: vec2f) -> f32 { return length(p - b * clamp(dot(p, b) / dot(b, b), 0.0, 1.0)); }
 
 // An ink that can be read on this paper: if album colours come too near each other, it goes to black or white.
 fn readable(ink: vec3f, paper: vec3f) -> vec3f {
-  let a = srgb_to_oklab(ink).x;
-  let b = srgb_to_oklab(paper).x;
-  let end = select(vec3f(0.97), vec3f(0.06), b > 0.60);
-  return mix(end, ink, smoothstep(0.25, 0.42, abs(a - b)));
+let a = srgb_to_oklab(ink).x;
+let b = srgb_to_oklab(paper).x;
+let end = select(vec3f(0.97), vec3f(0.06), b > 0.60);
+return mix(end, ink, smoothstep(0.25, 0.42, abs(a - b)));
 }
 
 fn shade(uv: vec2f, px: vec2f) -> vec4f {
-  let p = aspect_uv(px);
-  let short = min(frame.resolution.x, frame.resolution.y);
-  let dot_ = 1.0 / short;
-  // The pen: thin, but never under a pixel.
-  let pen = max(0.00115 * params.thick, 0.62 * dot_);
-  let t = frame.time;
+let p = aspect_uv(px);
+let short = min(frame.resolution.x, frame.resolution.y);
+let dot_ = 1.0 / short;
+// The pen: thin, but never under a pixel.
+let pen = max(0.00115 * params.thick, 0.62 * dot_);
+let t = frame.time;
 
-  // Seconds since a drop. For a while after it the lines run out to the edges.
-  let since = -1.1 * log(max(sound.drop, 0.0001));
-  let open = smoothstep(0.0, 0.18, since) * (1.0 - smoothstep(1.7, 3.6, since)) * step(0.02, sound.drop);
-  let breath = 0.004 * sin(t * 0.7);
-  let round = (0.265 + 0.012 * sound.bass_slow + breath) * (1.0 - 0.30 * sound.build * sound.build) + 0.03 * open;
-  let wide = 0.5 * frame.resolution.x / short;
+// Seconds since a drop. For a while after it the lines run out to the edges.
+let since = -1.1 * log(max(sound.drop, 0.0001));
+let open = smoothstep(0.0, 0.18, since) * (1.0 - smoothstep(1.7, 3.6, since)) * step(0.02, sound.drop);
+let breath = 0.004 * sin(t * 0.7);
+let round = (0.265 + 0.012 * sound.bass_slow + breath) * (1.0 - 0.30 * sound.build * sound.build) + 0.03 * open;
+let wide = 0.5 * frame.resolution.x / short;
 
-  // The page turns with the song: at each new part the colour of the dot runs over it and stays, and the dot takes the
-  // colour that was the paper. Hard changes run fast, soft ones flow, with an edge like water.
-  let angle = sound.beats * PI * 0.5;
-  let ring = round + 0.085;
-  let seat = vec2f(sin(angle), cos(angle)) * ring;
-  let turned = -1.4 * log(max(sound.turn, 0.0001));
-  let takes = mix(2.6, 0.55, sound.force * sound.force);
-  let part = clamp(turned / takes, 0.0, 1.0);
-  let way = p - seat;
-  var new_ = 1.0;
-  // Only while it runs its edge is looked for.
-  if (part < 1.0) {
-    let far = length(way) + (0.07 * gnoise(way * 3.2 + t * 0.5) + 0.022 * gnoise(way * 7.0 - t * 0.7)) * (1.0 - sound.force) * smoothstep(0.0, 0.3, part);
-    let run = 1.15 * length(frame.resolution) / short * part * part * (3.0 - 2.0 * part);
-    new_ = smoothstep(run + dot_, run - dot_, far);
-  }
-  let odd = i32(sound.part + 0.5) % 2 == 1;
-  let mine = select(1.0 - new_, new_, odd);
-  let paper = mix(params.paper, params.accent, mine);
-  let spot_ = select(params.accent, params.paper, odd);
+// The page turns with the song: at each new part the colour of the dot runs over it and stays, and the dot takes the
+// colour that was the paper. Hard changes run fast, soft ones flow, with an edge like water.
+let angle = sound.beats * PI * 0.5;
+let ring = round + 0.085;
+let seat = vec2f(sin(angle), cos(angle)) * ring;
+let turned = -1.4 * log(max(sound.turn, 0.0001));
+let takes = mix(2.6, 0.55, sound.force * sound.force);
+let part = clamp(turned / takes, 0.0, 1.0);
+let way = p - seat;
+var new_ = 1.0;
+// Only while it runs its edge is looked for.
+if (part < 1.0) {
+let far = length(way) + (0.07 * gnoise(way * 3.2 + t * 0.5) + 0.022 * gnoise(way * 7.0 - t * 0.7)) * (1.0 - sound.force) * smoothstep(0.0, 0.3, part);
+let run = 1.15 * length(frame.resolution) / short * part * part * (3.0 - 2.0 * part);
+new_ = smoothstep(run + dot_, run - dot_, far);
+}
+let odd = i32(sound.part + 0.5) % 2 == 1;
+let mine = select(1.0 - new_, new_, odd);
+let paper = mix(params.paper, params.accent, mine);
+let spot_ = select(params.accent, params.paper, odd);
 
-  // The lines, front to back; what lies behind a hill is hidden.
-  var ink_ = 0.0;
-  // How much of what lies behind still shows: a hill hides it softly along its line, so that no step is seen there.
-  var shows = 1.0;
-  let n = floor(params.lines);
-  let gap = 2.0 * round / n;
-  let reach = 0.17 * params.height;
-  // Every line is one moment of the sound. It keeps its shape and rides up the sphere, and the next one follows it.
-  let each = 2.4 / n;
-  let on = fract(sound.clock / each);
-  let first = max(floor((p.y - reach + round) / gap - on), 0.0);
-  let last_ = min(ceil((p.y + pen * 3.0 + round) / gap), n - 1.0);
-  let soft = dot_ * 0.75;
-  let step_ = pen + soft * 1.5;
-  // Beside the sphere there is nothing to look for.
-  let ends = select(last_, -1.0, open == 0.0 && abs(p.x) > round * 1.03);
-  for (var i = first; i <= ends; i += 1.0) {
-    let up = (i + on) / n;
-    let y0 = -round + up * 2.0 * round;
-    let half_ = mix(sqrt(max(round * round - y0 * y0, 0.0)), wide * 1.1, open);
-    let x = p.x / half_;
-    if (abs(x) > 1.02) { continue; }
-    // The newest is in front, at the bottom.
-    let ago = up * 2.4;
-    let tall = reach * (1.0 - 0.45 * up) * min(half_ / round, 1.0);
-    let above = p.y - y0;
-    // Even its highest hill would be under here.
-    let lies = max(1.0 - x * x, 0.0001);
-    let fall = pow(lies, 1.4);
-    if (above > tall * fall + pen * 3.0) { continue; }
-    let here = hill(x, lies, fall, ago);
-    let away = above - tall * here.x;
-    let hides = smoothstep(-gap * 0.5 - dot_, -gap * 0.5 + dot_, above) * smoothstep(gap * 0.3, gap * 0.5, tall * here.x);
-    // The nearest point of the curve, not the one straight below, so that a steep side is as thick as a flat one: it can
-    // only lie in the two short pieces beside this place, and a look at them is only worth it where the curve comes near.
-    let steep = tall * here.y / half_;
-    var d = abs(away);
-    if (d < pen + soft + step_ * (abs(steep) + 2.5)) {
-      let q = vec2f(0.0, away);
-      let left = vec2f(-step_, tall * (hill(x - step_ / half_, lies, fall, ago).x - here.x));
-      let right_ = vec2f(step_, tall * (hill(x + step_ / half_, lies, fall, ago).x - here.x));
-      d = min(to_piece(q, left), to_piece(q, right_));
-    }
-    if (d < pen + soft) {
-      let end = smoothstep(1.0 + dot_, 1.0 - 2.0 * dot_ / max(half_, 0.05), abs(x));
-      ink_ = max(ink_, smoothstep(pen + soft, pen - soft, d) * end * (1.0 - 0.45 * up) * min(min(up, 1.0 - up) * n, 1.0) * shows);
-    }
-    // Under this line, and over its foot: it hides what is behind.
-    shows *= 1.0 - hides * smoothstep(-soft, soft, select(d, -d, away > 0.0));
-    if (shows < 0.01) { break; }
-  }
+// The lines, front to back; what lies behind a hill is hidden.
+var ink_ = 0.0;
+// How much of what lies behind still shows: a hill hides it softly along its line, so that no step is seen there.
+var shows = 1.0;
+let n = floor(params.lines);
+let gap = 2.0 * round / n;
+let reach = 0.17 * params.height;
+// Every line is one moment of the sound. It keeps its shape and rides up the sphere, and the next one follows it.
+let each = 2.4 / n;
+let on = fract(sound.clock / each);
+let first = max(floor((p.y - reach + round) / gap - on), 0.0);
+let last_ = min(ceil((p.y + pen * 3.0 + round) / gap), n - 1.0);
+let soft = dot_ * 0.75;
+let step_ = pen + soft * 1.5;
+// Beside the sphere there is nothing to look for.
+let ends = select(last_, -1.0, open == 0.0 && abs(p.x) > round * 1.03);
+for (var i = first; i <= ends; i += 1.0) {
+let up = (i + on) / n;
+let y0 = -round + up * 2.0 * round;
+let half_ = mix(sqrt(max(round * round - y0 * y0, 0.0)), wide * 1.1, open);
+let x = p.x / half_;
+if (abs(x) > 1.02) { continue; }
+// The newest is in front, at the bottom.
+let ago = up * 2.4;
+let tall = reach * (1.0 - 0.45 * up) * min(half_ / round, 1.0);
+let above = p.y - y0;
+// Even its highest hill would be under here.
+let lies = max(1.0 - x * x, 0.0001);
+let fall = pow(lies, 1.4);
+if (above > tall * fall + pen * 3.0) { continue; }
+let here = hill(x, lies, fall, ago);
+let away = above - tall * here.x;
+let hides = smoothstep(-gap * 0.5 - dot_, -gap * 0.5 + dot_, above) * smoothstep(gap * 0.3, gap * 0.5, tall * here.x);
+// The nearest point of the curve, not the one straight below, so that a steep side is as thick as a flat one: it can
+// only lie in the two short pieces beside this place, and a look at them is only worth it where the curve comes near.
+let steep = tall * here.y / half_;
+var d = abs(away);
+if (d < pen + soft + step_ * (abs(steep) + 2.5)) {
+let q = vec2f(0.0, away);
+let left = vec2f(-step_, tall * (hill(x - step_ / half_, lies, fall, ago).x - here.x));
+let right_ = vec2f(step_, tall * (hill(x + step_ / half_, lies, fall, ago).x - here.x));
+d = min(to_piece(q, left), to_piece(q, right_));
+}
+if (d < pen + soft) {
+let end = smoothstep(1.0 + dot_, 1.0 - 2.0 * dot_ / max(half_, 0.05), abs(x));
+ink_ = max(ink_, smoothstep(pen + soft, pen - soft, d) * end * (1.0 - 0.45 * up) * min(min(up, 1.0 - up) * n, 1.0) * shows);
+}
+// Under this line, and over its foot: it hides what is behind.
+shows *= 1.0 - hides * smoothstep(-soft, soft, select(d, -d, away > 0.0));
+if (shows < 0.01) { break; }
+}
 
-  // One hairline around it with sixteen marks, and the dot, which steps from beat to beat.
-  let r = length(p);
-  let calm = 1.0 - open;
-  if (abs(r - ring) < 0.035) {
-    let line = smoothstep(dot_ * 1.1, 0.0, abs(r - ring) - pen * 0.25) * 0.30;
-    let turn = atan2(p.x, p.y) / TAU * 16.0;
-    let mark = abs(fract(turn + 0.5) - 0.5) / 16.0 * TAU * r;
-    let four = i32(round_to(turn) + 16.0) % 4 == 0;
-    let long = select(0.007, 0.014, four);
-    let tick = smoothstep(pen + dot_, pen - dot_, mark) * smoothstep(dot_, 0.0, abs(r - ring - long) - long) * select(0.4, 0.8, four);
-    ink_ = max(ink_, max(line, tick) * calm);
-  }
+// One hairline around it with sixteen marks, and the dot, which steps from beat to beat.
+let r = length(p);
+let calm = 1.0 - open;
+if (abs(r - ring) < 0.035) {
+let line = smoothstep(dot_ * 1.1, 0.0, abs(r - ring) - pen * 0.25) * 0.30;
+let turn = atan2(p.x, p.y) / TAU * 16.0;
+let mark = abs(fract(turn + 0.5) - 0.5) / 16.0 * TAU * r;
+let four = i32(round_to(turn) + 16.0) % 4 == 0;
+let long = select(0.007, 0.014, four);
+let tick = smoothstep(pen + dot_, pen - dot_, mark) * smoothstep(dot_, 0.0, abs(r - ring - long) - long) * select(0.4, 0.8, four);
+ink_ = max(ink_, max(line, tick) * calm);
+}
 
-  // Far out, a second hairline: the waveform, very quiet, on both sides of the sphere.
-  let beside = smoothstep(ring + 0.05, ring + 0.16, abs(p.x)) * calm;
-  if (beside > 0.0 && abs(p.y) < 0.045) {
-    let w = wave(clamp(p.x / (wide * 2.0) + 0.5, 0.0, 1.0)) * 0.035 * beside * sound.alive;
-    ink_ = max(ink_, smoothstep(pen + dot_, pen - dot_, abs(p.y - w)) * beside * 0.55);
-  }
+// Far out, a second hairline: the waveform, very quiet, on both sides of the sphere.
+let beside = smoothstep(ring + 0.05, ring + 0.16, abs(p.x)) * calm;
+if (beside > 0.0 && abs(p.y) < 0.045) {
+let w = wave(clamp(p.x / (wide * 2.0) + 0.5, 0.0, 1.0)) * 0.035 * beside * sound.alive;
+ink_ = max(ink_, smoothstep(pen + dot_, pen - dot_, abs(p.y - w)) * beside * 0.55);
+}
 
-  var col = paper;
-  if (ink_ > 0.0) { col = mix(paper, mix(readable(params.ink, params.paper), readable(params.ink, params.accent), mine), ink_); }
-  // Small and pale until it knows the beat. Round at any size: never smaller than five pixels, its edge as soft as one.
-  let knows = smoothstep(0.1, 0.45, sound.sure);
-  let size = max(mix(0.0075, 0.0105 + 0.009 * sound.beat * sound.alive, knows), 5.0 * dot_);
-  col = mix(col, spot_, clamp((size - length(way)) / dot_ * 0.8 + 0.5, 0.0, 1.0) * mix(0.45, 1.0, knows));
-  // Paper is never quite even.
-  col += grain(px, 0.012) + 0.010 * gnoise(px / short * 3.0);
-  return vec4f(clamp(col, vec3f(0.0), vec3f(1.0)), 1.0);
+var col = paper;
+if (ink_ > 0.0) { col = mix(paper, mix(readable(params.ink, params.paper), readable(params.ink, params.accent), mine), ink_); }
+// Small and pale until it knows the beat. Round at any size: never smaller than five pixels, its edge as soft as one.
+let knows = smoothstep(0.1, 0.45, sound.sure);
+let size = max(mix(0.0075, 0.0105 + 0.009 * sound.beat * sound.alive, knows), 5.0 * dot_);
+col = mix(col, spot_, clamp((size - length(way)) / dot_ * 0.8 + 0.5, 0.0, 1.0) * mix(0.45, 1.0, knows));
+// Paper is never quite even.
+col += grain(px, 0.012) + 0.010 * gnoise(px / short * 3.0);
+return vec4f(clamp(col, vec3f(0.0), vec3f(1.0)), 1.0);
 }
 
 fn round_to(x: f32) -> f32 { return floor(x + 0.5); }
@@ -1016,6 +1016,12 @@ pub fn looks() -> Vec<Built> {
 
 /// The text of one of them.
 pub fn built_in(id: str) -> Option<str> {
-    for l in looks() { if l.id == id { return .Some(l.source.clone()) } }
-    .None
+    match id {
+        "light-show" => .Some(LIGHT_SHOW)
+        "melt" => .Some(MELT)
+        "tunnel" => .Some(TUNNEL)
+        "blocks" => .Some(BLOCKS)
+        "minimal" => .Some(MINIMAL)
+        _ => .None
+    }
 }

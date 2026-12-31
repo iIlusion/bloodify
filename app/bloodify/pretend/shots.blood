@@ -4,12 +4,12 @@ namespace bloodify
 fn load_cover(mut sh: ui.Window, mut look: Look, url: str, path: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     try {
         let img = image.decode(std.sys.Fs.read(path)?, image.Caps.default())?
-        let toks = visuals.cover_tokens(img.pixels)
+        let toks = visuals.cover_colors(img.pixels)
         for big in [false, true] {
             let side = look.covers.side(big)
             let x = image.resample(img, side, side, .Lanczos)?
             let id = sh.upload_image(x.pixels, side.to_u64(), side.to_u64())
-            look.covers.put(Want { url: url.clone(), side }, id, tint_of(toks), toks.clone())
+            look.covers.put(Want { url: url.clone(), side }, id, tint_of(toks), toks)
         }
     } catch { _ => std.sys.Stdio.eprintln("no $path") }
 }
@@ -32,13 +32,13 @@ fn shot(mut sh: ui.Window, mut look: Look, s: State, path: str) needs { std.sys.
     for x in signs { if x.url.starts_with("sign:") {
         any = true
         let id = sh.upload_image(draw_sign(x.url, x.side), x.side.to_u64(), x.side.to_u64())
-        look.covers.put(x.clone(), id, 0, [])
+        look.covers.put(x.clone(), id, 0)
     } else if x.wide() {
         let got = try { image.decode(std.sys.Fs.read("app/bloodify/pretend/covers/${x.url.replace("pretend:", "")}.jpg") ?? [], image.Caps.default())? } catch { _ => continue }
         if (try pic_of(move got, x)).ok() is .Some(p) {
             any = true
             let id = sh.upload_image(p.pixels, p.side.to_u64(), p.tall.to_u64())
-            look.covers.put(x.clone(), id, tint_of(p.tokens), p.tokens, p.tall.to_f32() / p.side.to_f32())
+            look.covers.put(x.clone(), id, tint_of(p.colors), p.colors, p.tall.to_f32() / p.side.to_f32())
         }
     } }
     if any { return shot(mut sh, mut look, s, path) }

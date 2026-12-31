@@ -62,25 +62,33 @@ priv fn web_playlists(mut s: Session) -> Vec<Shelf> needs { World } fails { Erro
     out
 }
 
-priv fn web_saved(mut s: Session, kind: Kind) -> Vec<Row> needs { World } fails { Error } {
-    let out: Vec<Row> = []
-    if kind is .Artist {
-        let after = ""
-        for _ in 0u64..200 {
-            let v = web(mut s, .Get, "/me/following?type=artist&limit=50${if after.is_empty() { "" } else { "&after=$after" }}", "", DOING_SAVED)?
-            let n = count_at(v, "artists/items")
-            for i in 0..n { out.push(Row { uri: text_at(v, "artists/items/$i/uri") }) }
-            after = text_at(v, "artists/cursors/after")
-            if n == 0 || after.is_empty() { break }
-        }
-        return out
+priv fn web_saved(mut p: SavedPages, mut s: Session) -> bool needs { World } fails { Error } {
+    let path = if p.kind is .Artist {
+        "/me/following?type=artist&limit=50${if p.page.is_empty() { "" } else { "&after=${p.page}" }}"
+    } else { "/me/${p.kind.word()}s?limit=50&offset=${p.turn * 50}" }
+    let v = web(mut s, .Get, path, "", DOING_SAVED)?
+    p.web_items(v)
+}
+
+/// Discard the page's JSON as soon as its small rows have been extracted.
+fn SavedPages.web_items(mut p: SavedPages, v: std.json.Value) -> bool {
+    let artist = p.kind is .Artist
+    let .Some(items) = dig(v, if artist { "artists/items" } else { "items" }) else { return false }
+    if !items.is_array() || items.len() == 0 { return false }
+    let field = if artist { "uri" } else { "${p.kind.word()}/uri" }
+    p.rows.reserve(items.len())
+    for i in 0..items.len() {
+        let .Some(x) = items.at_view(i) else { continue }
+        p.rows.push(Row { uri: text_at(x, field), added_ms: if artist { 0 } else { iso_ms(text_at(x, "added_at")) } })
     }
-    for v in web_pages(mut s, "/me/${kind.word()}s", 50, 20_000, DOING_SAVED)? {
-        for i in 0..count_at(v, "items") {
-            out.push(Row { uri: text_at(v, "items/$i/${kind.word()}/uri"), added_ms: iso_ms(text_at(v, "items/$i/added_at")) })
-        }
+    p.turn += 1
+    if artist {
+        let after = text_at(v, "artists/cursors/after")
+        if after.is_empty() || after == p.page { return false }
+        p.page = after
+        return p.turn < 200
     }
-    out
+    p.turn < 400 && p.turn * 50 < number_at(v, "total")
 }
 
 /// "/me/library" takes as many as 40 things of any kind, named in the address.

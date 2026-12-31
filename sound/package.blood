@@ -10,8 +10,8 @@ Package {
         windows: Link {
             c_sources: ["win/files.c", "win/speaker.c", "win/tap.c"]
             include_dirs: ["mac"]
-            c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS"]
-            libs: ["ole32", "avrt", "mmdevapi", "mfplat", "mfreadwrite", "mfuuid", "propsys"]
+            c_flags: ["-std=c23", "-O2", "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS"]
+            libs: ["ole32", "avrt", "mmdevapi", "mfuuid", "propsys"]
         }
         macos: Link {
             c_sources: ["mac/files.c", "mac/speaker.c", "mac/tap.m"]

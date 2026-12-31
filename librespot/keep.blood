@@ -44,7 +44,9 @@ priv fn read_marks(h: u64) -> (u64, Vec<u64>) needs { Disk } {
     if size == 0 || there <= MARKS_AT { return (size, out) }
     let marks: Vec<u8> = Vec.filled(std.num.min(8 * out.len(), (there - MARKS_AT) / 8 * 8), 0)
     if !Disk.get(h, MARKS_AT, mut marks) { return (size, out) }
+    let data = MARKS_AT + (8 * out.len() + 4095) / 4096 * 4096
     for i in 0..marks.len() / 8 {
+        if data + std.num.min((i + 1) * PIECE, size) > there { break }
         let m = std.bytes.load_u64_le(marks, 8 * i)
         if m >> 32 == (1 << 31) | std.num.min(PIECE, size - i * PIECE) { out[i] = m }
     }
@@ -60,24 +62,27 @@ priv fn looks_whole(file: [u8; 20]) -> bool needs { Disk } {
     size > 0 && !marks.contains(0)
 }
 
-/// Looks for the song's file and what is in it.
-priv fn disk_find(mut g: Song) needs { Disk, Journal } {
+/// Looks for the song's file. Hand the first checked piece to the streaming reader
+/// so it needn't ask the disk for that same piece again when the session is ready.
+priv fn disk_find(mut g: Song, streaming: bool = false) -> Vec<u8> needs { Disk, Journal } {
     let name = "${std.enc.hex_str(g.file)}.song"
     g.disk = Disk.open(name, false)
-    if g.disk == 0 || Disk.length(g.disk) == 0 { return }
+    if g.disk == 0 || Disk.length(g.disk) == 0 { return [] }
     let (size, marks) = read_marks(g.disk)
     if size == 0 {
         Journal.note("a song's file on the disk is damaged; beginning anew")
         Disk.close(g.disk)
         g.disk = Disk.open(name, true)
-        return
+        return []
     }
     g.size = size
     g.pieces = [[] for _ in 0..count_pieces(size)]
     g.marks = marks
-    // All are looked at now, some milliseconds in all, since only now is it known whether an address is needed.
-    let room: Vec<u8> = Vec.filled(PIECE, 0)
-    for i in 0..g.marks.len() {
+    // Validate the first piece before deciding whether an address is needed. The player can renew
+    // one later if a subsequent piece fails disk_take. Other readers still check the entire file now.
+    let check = if streaming { std.num.min(g.marks.len(), 1) } else { g.marks.len() }
+    let room: Vec<u8> = Vec.filled(if streaming { if has_mark(g, 0) { piece_len(g, 0) } else { 0 } } else { PIECE }, 0)
+    for i in 0..check {
         if !has_mark(g, i) { continue }
         let n = piece_len(g, i)
         if !Disk.get(g.disk, piece_place(g, i), mut room[0..n]) || mark_of(room.view_of()[0..n]) != g.marks[i] {
@@ -85,7 +90,10 @@ priv fn disk_find(mut g: Song) needs { Disk, Journal } {
             g.marks[i] = 0
         }
     }
+    g.cached = 0
+    for i in 0..g.marks.len() { if has_mark(g, i) { g.cached += piece_len(g, i) } }
     Journal.note("${g.kept() / 1000} of ${g.size / 1000} KB are on the disk")
+    if streaming && has_mark(g, 0) { room } else { [] }
 }
 
 /// The song has this size: makes room for it, here and in its file.
@@ -98,6 +106,7 @@ priv fn disk_new(mut g: Song, size: u64) needs { Disk } {
     g.size = size
     g.pieces = [[] for _ in 0..count_pieces(size)]
     g.marks = [0 for _ in 0..count_pieces(size)]
+    g.cached = 0
     g.have = []
     if g.disk != 0 { let _ = Disk.put(g.disk, 0, file_head(size), 20, b"\0") }
 }
@@ -109,21 +118,30 @@ priv fn disk_take(mut g: Song, i: u64) -> bool needs { Disk, Journal } {
         // It may still be on its way there.
         if Disk.state(g.disk) is .Busy { return false }
         Journal.note("piece $i on the disk is not whole; it comes from the network again")
+        if has_mark(g, i) { g.cached -= piece_len(g, i) }
         g.marks[i] = 0
         return false
     }
+    use_piece(mut g, i, move b)
+    true
+}
+
+/// Install a complete piece after it has passed the checksum in disk_find or disk_take.
+priv fn use_piece(mut g: Song, i: u64, move b: Vec<u8>) {
     g.cipher.apply(i * PIECE, mut b)
     let n = b.len()
     g.pieces[i] = b
     note_span(mut g.have, i * PIECE, i * PIECE + n)
-    true
 }
 
 priv fn disk_keep(mut g: Song, i: u64, sealed: [u8]) needs { Disk } {
     let m = mark_of(sealed)
     let bytes: [u8; 8] = [0; 8]
     std.bytes.store_u64_le_slice(mut bytes, 0, m)
-    if Disk.put(g.disk, piece_place(g, i), sealed, MARKS_AT + 8 * i, bytes) { g.marks[i] = m }
+    if Disk.put(g.disk, piece_place(g, i), sealed, MARKS_AT + 8 * i, bytes) {
+        if !has_mark(g, i) { g.cached += piece_len(g, i) }
+        g.marks[i] = m
+    }
 }
 
 /// Writes a piece that is whole in memory, sealed again.
@@ -139,7 +157,12 @@ priv fn keep_from_memory(mut g: Song, i: u64) needs { Disk } {
 priv fn song_fill(mut g: Song) -> u64 needs { Web, Disk, Journal, std.sys.Clock } {
     if g.disk == 0 || g.marks.is_empty() { return 0 }
     if g.fill is .Some(l) { return fill_go_on(mut g, l) }
-    if Disk.state(g.disk) is .Shut || g.addresses.is_empty() { return 0 }
+    if g.addresses.is_empty() { return 0 }
+    // Don't start another speculative request behind a backlog of writes.
+    // The reader continues to fetch anything it needs in song_ask.
+    let disk = Disk.state(g.disk)
+    if disk is .Busy { return 100 }
+    if disk is .Shut || g.is_whole() { return 0 }
     // From the reader on, then what lies behind.
     let n = g.pieces.len()
     let start = if g.begun { std.num.min(g.at / PIECE, n - 1) } else { 0 }
@@ -160,15 +183,30 @@ priv fn song_fill(mut g: Song) -> u64 needs { Web, Disk, Journal, std.sys.Clock 
     let now = std.sys.Clock.now()
     if now < g.fill_next { return std.num.max((g.fill_next - now) / 1_000_000, 50) }
     if !Web.quiet() { return 100 }
-    let end = first + 1
-    while end < n && end < first + LOAD_MOST / PIECE && !has_mark(g, end) && !on_its_way(g, end) { end += 1 }
-    let (from, to) = (first * PIECE, std.num.min(end * PIECE, g.size))
+    // A seek can leave part of a piece in memory. Complete just its first hole.
+    // Otherwise fetch a run of completely empty pieces, as before.
+    let (from, to) = fill_range(g, first)
+    if from >= to { return 100 }
     let h = start_load(g.addresses[0], from, to, true)
     if h == 0 { return 0 }
     g.fill = .Some(Load { h, from, to, got: 0 })
     g.fill_bytes = []
     g.fill_next = now + FILL_PAUSE
     100
+}
+
+priv fn fill_range(g: Song, first: u64) -> (u64, u64) {
+    let from = first * PIECE
+    if !g.pieces[first].is_empty() {
+        let start = ready_from(g, from)
+        let limit = from + piece_len(g, first)
+        for s in g.have { if s.from > start { return (start, std.num.min(limit, s.from)) } }
+        return (start, limit)
+    }
+    let end = first + 1
+    while end < g.pieces.len() && end < first + LOAD_MOST / PIECE &&
+        !has_mark(g, end) && g.pieces[end].is_empty() && !on_its_way(g, end) { end += 1 }
+    (from, std.num.min(end * PIECE, g.size))
 }
 
 priv fn on_its_way(g: Song, i: u64) -> bool {
@@ -181,15 +219,28 @@ priv fn fill_go_on(mut g: Song, now: Load) -> u64 needs { Web, Disk, Journal, st
     let going = Web.going(l.h)
     let status = Web.status(l.h)
     if status == 206 {
-        l.got += Web.take(l.h, mut g.fill_bytes, l.to - l.from - l.got)
-        while !g.fill_bytes.is_empty() {
-            let i = (l.from + l.got - g.fill_bytes.len()) / PIECE
-            let n = piece_len(g, i)
-            if g.fill_bytes.len() < n { break }
-            let sealed = g.fill_bytes.slice(0, n)
-            disk_keep(mut g, i, sealed)
-            g.fill_bytes.drop_front(n)
+        let bytes = std.mem.replace(mut g.fill_bytes, [])
+        l.got += Web.take(l.h, mut bytes, l.to - l.from - l.got)
+        let from = l.from + l.got - bytes.len()
+        // A short repair belongs to the reader's partial piece. Only a whole
+        // checked-size piece may be published on disk.
+        let done: u64 = 0
+        if l.from % PIECE != 0 || (l.to % PIECE != 0 && l.to != g.size) {
+            if !bytes.is_empty() && !g.pieces[l.from / PIECE].is_empty() && !has_mark(g, l.from / PIECE) {
+                g.cipher.apply(from, mut bytes)
+                keep_bytes(mut g, from, bytes)
+            }
+            bytes.clear()
         }
+        while done < bytes.len() {
+            let i = (from + done) / PIECE
+            let n = piece_len(g, i)
+            if bytes.len() - done < n { break }
+            if !has_mark(g, i) { disk_keep(mut g, i, bytes[done..done + n]) }
+            done += n
+        }
+        if done > 0 { bytes.drop_front(done) }
+        g.fill_bytes = bytes
     }
     let whole = l.from + l.got == l.to
     if !whole && going is .Running && (status == 0 || status == 206) {
@@ -284,9 +335,23 @@ priv fn facts_from(data: [u8], today: i64) -> Option<Facts> {
     if form != 1 || f.own.is_empty() || day > today || today - day > FACTS_DAYS { .None } else { .Some(f) }
 }
 
-/// What the disk knows of a song from an earlier time, judged for the account as it is known now.
-priv fn facts_of(s: Session, uri: Uri, quality: Quality) -> Option<Opened> needs { Disk, Journal, std.sys.Clock } {
-    let .Some(f) = facts_from(Disk.note(facts_name(uri)), now_ms() / 86_400_000) else { return .None }
+/// The opening hint already read this note. Keep its raw catalogue record
+/// for exactly one lookup. A different URI or day requires a new disk read.
+priv fn facts_of(mut s: Session, uri: Uri, quality: Quality, remember: bool = false) -> Option<Opened> needs { Disk, Journal, std.sys.Clock } {
+    let today = now_ms() / 86_400_000
+    let old = std.mem.replace(mut s.first_facts, .None)
+    let entry = if move old is .Some((u, day, f)) && u == uri && day == today {
+        f
+    } else {
+        facts_from(Disk.note(facts_name(uri)), today)
+    }
+    let picked = if entry is .Some(f) { judged_facts(s, uri, quality, f) } else { .None }
+    if remember { s.first_facts = .Some((uri, today, move entry)) }
+    picked
+}
+
+/// The account may be known now. Always reassess quality and availability.
+priv fn judged_facts(s: Session, uri: Uri, quality: Quality, f: Facts) -> Option<Opened> needs { Journal, std.sys.Clock } {
     let m = market(s)
     if !knows_account(s) { m = Market { country: f.country.clone(), catalogue: f.catalogue.clone(), hides_explicit: f.hides_explicit, now_ms: m.now_ms } }
     try {

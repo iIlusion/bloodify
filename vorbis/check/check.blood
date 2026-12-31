@@ -50,6 +50,7 @@ priv const USAGE: str = """
     vorbis_check dec SONG.ogg OUT.f32 [PIECE]   decode to raw f32; fed whole, PIECE bytes at a time, or `any` sizes
     vorbis_check bench SONG.ogg ROUNDS          the best time of ROUNDS
     vorbis_check seek SONG.ogg JUMPS FRAMES     jump to random bytes; compare FRAMES after each with the whole song
+    vorbis_check resume SONG.ogg TRIALS [MAX]  cold starts with 16 KiB reads or random reads up to MAX bytes
     vorbis_check fuzz SONG.ogg FROM COUNT       damage it in COUNT ways, starting with seed FROM
 
     """
@@ -77,6 +78,8 @@ pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env }
             bench(data, count)
         } else if a[0] == "seek" {
             seek(data, count, more)
+        } else if a[0] == "resume" {
+            resume(data, count, more)
         } else if a[0] == "fuzz" {
             fuzz(data, count, more)
         } else {
@@ -113,6 +116,75 @@ priv fn rate_of(data: [u8]) -> u32 {
         .Some(i) => i.rate,
         .None => 44100,
     }
+}
+
+/// The player's cold start. Read the headers, follow its estimated offsets, then compare
+/// the first 200 ms to the same frames decoded from the beginning. One 44.1 kHz stream.
+priv fn resume(data: [u8], trials: u64, chunk: u64) -> str {
+    let reference: Vec<f32> = []
+    let notes: Vec<str> = []
+    let frames = run(data, 16_384, mut reference, mut notes)
+    let duration = frames * 10 / 441
+    if duration == 0 || rate_of(data) != 44_100 || reference.len() != frames * 2 {
+        return "resume needs one stereo 44.1 kHz stream"
+    }
+    let fixed = [0u64, 399, 400, 1700, 3100, 6000, 32_000, 146_000, duration / 2,
+        duration - std.num.min(duration, 2300), duration - std.num.min(duration, 9), duration]
+    // Keep the test positions independent of how many reads each seek takes.
+    let points: u64 = 987631
+    let bytes: u64 = 0
+    let worst: u64 = 0
+    let wrong: u64 = 0
+    let redirects: u64 = 0
+    let fragment = if chunk == ANY { 16_384 } else { std.num.min(chunk, data.len()) }
+    for i in 0..trials {
+        let seed: u64 = 2381 * i + 11
+        let ms = if i < fixed.len() { std.num.min(duration, fixed[i]) } else { roll(mut points) % duration }
+        let target = ms * 441 / 10
+        let estimate = if ms < 400 { 0 } else { data.len() / 1000 * ms / duration * 1000 }
+        let jump = vorbis.Seek.near(target, estimate)
+        let d = vorbis.Decoder.new()
+        let at = jump.start(mut d)
+        let used: u64 = 0
+        let out: Vec<f32> = []
+        let first = std.u64.MAX
+        loop {
+            let step = d.next(mut out) catch { e => stopped(e) }
+            if jump.offset != 0 && jump.redirect(mut d, step, data.len(), at) is .Some(to) {
+                at = to
+                redirects += 1
+                out.clear()
+                continue
+            }
+            match step {
+                .NeedMore => {
+                    if at >= data.len() { d.finish(); continue }
+                    let n = if fragment == 0 { 16_384 } else { 1 + roll(mut seed) % fragment }
+                    let end = std.num.min(at + n, data.len())
+                    d.feed(data[at..end])
+                    used += end - at
+                    at = end
+                }
+                .Started => {}
+                .Frames(n) => {
+                    if first == std.u64.MAX { first = std.num.max(d.position() ?? n, n) - n }
+                    if out.len() >= 17_640 { break }
+                }
+                .End => break
+            }
+        }
+        let same = (target == frames || first == target) &&
+            out.len() >= std.num.min(frames - target, 8820) * 2 && target * 2 + out.len() <= reference.len()
+        if same {
+            for k in 0..out.len() {
+                if out[k].to_bits() != reference[target * 2 + k].to_bits() { same = false; break }
+            }
+        }
+        if !same { wrong += 1 }
+        bytes += used
+        worst = std.num.max(worst, used)
+    }
+    "resumes $trials wrong $wrong jumps $redirects mean bytes ${bytes / std.num.max(1, trials)} max $worst"
 }
 
 /// Jumps to random bytes and compares all that follows (up to `most` frames) with playing from the start.

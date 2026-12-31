@@ -87,6 +87,14 @@ test "a list's states are counted, and pictures of four covers have one address"
     assert mosaic_address([c.clone()]) == "" && mosaic_address([c.clone(), c.clone(), c.clone(), "https://example.com/x"]) == ""
 }
 
+test "profile names keep the account name when a display name is unavailable" {
+    assert name_query("a b/c").path.contains("a%20b%2Fc")
+    assert name_from("me", b"{\"name\":\"River\"}") == "River"
+    assert name_from("me", b"{\"name\":\"\"}") == "me"
+    assert name_from("me", b"{}") == "me"
+    assert name_from("me", b"broken") == "me"
+}
+
 test "folders and places in the library" {
     assert group_of("spotify:start-group:ab:My%20Name") == "ab" && group_of("spotify:end-group:ab") == "ab"
     assert group_of("spotify:user:some:folder:ab") == "ab" && group_of("spotify:playlist:ab") == "" && group_of("spotify:user:a:playlist:b") == ""

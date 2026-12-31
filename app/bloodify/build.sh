@@ -7,14 +7,15 @@ if [ "$1" = swap ]; then
   if pgrep -x Bloodify > /dev/null; then echo "Bloodify is still running"; exit 1; fi
   rm -rf out/Bloodify.app; mv out/Bloodify-next.app out/Bloodify.app; echo "out/Bloodify.app is the new one"; exit
 fi
-id=com.awesamarth.bloodify; version=0.3.3; new=out/.Bloodify.app; app=out/Bloodify.app; tmp=$(mktemp -d); trap 'rm -rf "$tmp" "$new"' EXIT
+id=com.awesamarth.bloodify; version=0.3.4; new=out/.Bloodify.app; app=out/Bloodify.app; tmp=$(mktemp -d); trap 'rm -rf "$tmp" "$new"' EXIT
 rm -rf "$new"; mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources/fonts"
 # Optimized as a whole: a tenth less work while scrolling than module by module, and half a megabyte smaller.
 blood build --release --opt 2 --lto full bloodify.programs.main -o "$new/Contents/MacOS/Bloodify"
-cp app/bloodify/fonts/*.ttf app/bloodify/fonts/*.txt "$new/Contents/Resources/fonts/"
+# SerifGeist uses the serif title. Only the screenshot program needs geist-title.
+cp app/bloodify/fonts/{geist-{regular,medium,half,bold},serif-title}.ttf app/bloodify/fonts/*.txt "$new/Contents/Resources/fonts/"
 
-# Every licence of what is built in, in one file; the About window says in short what this is.
-{ cat NOTICE; for f in LICENSE librespot/NOTICE vorbis/NOTICE app/bloodify/NOTICE app/bloodify/fonts/*-OFL.txt licenses/*; do printf '\n\n======== %s ========\n\n' "$f"; cat "$f"; done; } > "$new/Contents/Resources/NOTICES.txt"
+# The OFL licences are already next to the fonts.
+{ cat NOTICE; for f in LICENSE librespot/NOTICE vorbis/NOTICE app/bloodify/NOTICE licenses/*; do printf '\n\n======== %s ========\n\n' "$f"; cat "$f"; done; } > "$new/Contents/Resources/NOTICES.txt"
 cp app/bloodify/mac/Credits.rtf "$new/Contents/Resources/"
 
 # The icon is drawn once and kept; delete it to draw it again.

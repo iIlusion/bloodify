@@ -344,11 +344,7 @@ fn Engine.tell_sound(mut e: Engine, n: bloodify.Now, t: u64, ring: std.sync.Mute
     if !e.pages.any({ p => p.listens }) { return }
     if t - e.looked > 700_000_000 {
         e.looked = t
-        let fresh = bloodify.own_files("${e.mode.state}/Visuals", e.owns)
-        let same = fresh.len() == e.owns.len()
-        if same { for i in 0..fresh.len() { if fresh[i].id != e.owns[i].id || fresh[i].at != e.owns[i].at { same = false } } }
-        if !same {
-            e.owns = fresh
+        if bloodify.refresh_own("${e.mode.state}/Visuals", mut e.owns) {
             for p in e.pages { if p.listens { say(p.line, .Own([(o.id.clone(), o.source.clone()) for o in e.owns])) } }
         }
     }

@@ -5,16 +5,10 @@ priv struct Mdct {
     half: u64
     /// Turns before and after the FFT, cosines then sines.
     turns: Vec<f32>
-    /// For each round of four: the first, second and third turns, cosines then sines of each.
+    /// Cosines and sines for each of the three rotations before the last round.
     rounds: Vec<f32>
-}
-
-/// Room for the FFT, reused for every block.
-priv struct Room {
-    ar: Vec<f32>
-    ai: Vec<f32>
-    br: Vec<f32>
-    bi: Vec<f32>
+    /// True when the number of passes before the final fold is even.
+    start_in_scratch: bool
 }
 
 priv fn new_mdct(half: u64) -> Mdct {
@@ -25,25 +19,29 @@ priv fn new_mdct(half: u64) -> Mdct {
         turns[i] = c.to_f32()
         turns[points + i] = s.to_f32()
     }
-    let rounds: Vec<f32> = []
+    // Successive rounds have 1/4 as many turns. Their combined tables
+    // fit in 2 * points floats. Store sine and cosine from the same call.
+    let rounds: Vec<f32> = Vec.filled(half, 0.0)
     let n = points
+    // The last round (two or four) always reads from scratch. Pick which
+    // buffer to start with from the parity of the number of rounds.
+    let start_in_scratch = true
+    let at: u64 = 0
     while n > 4 {
+        start_in_scratch = !start_in_scratch
+        let m = n / 4
         for k in 1..4 {
-            for part in 0..2 {
-                for i in 0..n / 4 {
-                    let (s, c) = std.f64.sin_cos(std.f64.TAU * (i * k).to_f64() / n.to_f64())
-                    rounds.push(if part == 0 { c.to_f32() } else { s.to_f32() })
-                }
+            for i in 0..m {
+                let (s, c) = std.f64.sin_cos(std.f64.TAU * (i * k).to_f64() / n.to_f64())
+                rounds[at + i] = c.to_f32()
+                rounds[at + m + i] = s.to_f32()
             }
+            at += 2 * m
         }
-        n /= 4
+        n = m
     }
-    Mdct { half, turns, rounds }
-}
-
-priv fn new_room(half: u64) -> Room {
-    let n = half / 2
-    Room { ar: Vec.filled(n, 0.0), ai: Vec.filled(n, 0.0), br: Vec.filled(n, 0.0), bi: Vec.filled(n, 0.0) }
+    rounds.truncate(at)
+    Mdct { half, turns, rounds, start_in_scratch }
 }
 
 @inline(always)
@@ -101,41 +99,37 @@ priv fn store_columns(
 
 /// `out[n] = sum over k of lines[k] * cos(pi / half * (n + 1/2) * (k + 1/2))` (a DCT-IV). The inverse MDCT's block is
 /// this, folded out: its left half comes from `out`'s upper half, its right half from the lower.
-priv fn turn(m: Mdct, lines: [f32], mut room: Room, mut out: [f32]) {
+priv fn turn(m: Mdct, lines: [f32], mut scratch: [f32], mut out: [f32]) {
     let half = m.half
     let points = half / 2
-    before(m.turns, lines[0..half], mut room.ar[0..points], mut room.ai[0..points])
-    // Each round goes from one pair of arrays to the other.
+    // Reuse the output as one side of the FFT. Real then imaginary in each.
+    let in_scratch = m.start_in_scratch
+    if in_scratch { before(m.turns, lines[0..half], mut scratch[0..half]) }
+    else { before(m.turns, lines[0..half], mut out[0..half]) }
     let n = points
     let stride: u64 = 1
     let at: u64 = 0
-    let in_a = true
-    while n > 1 {
-        let used = if n > 4 { (n / 4) * 6 } else { 0 }
+    while n > 4 {
+        let used = (n / 4) * 6
         let w = m.rounds[at..at + used]
-        if in_a {
-            fft_round(n, stride, w, room.ar[0..points], room.ai[0..points],
-                mut room.br[0..points], mut room.bi[0..points])
+        if in_scratch {
+            fft_round(stride, w, scratch[0..points], scratch[points..half], mut out[0..half])
         } else {
-            fft_round(n, stride, w, room.br[0..points], room.bi[0..points],
-                mut room.ar[0..points], mut room.ai[0..points])
+            fft_round(stride, w, out[0..points], out[points..half], mut scratch[0..half])
         }
-        in_a = !in_a
+        in_scratch = !in_scratch
         at += used
-        if n == 2 { break }
         n /= 4
         stride *= 4
     }
-    if in_a {
-        after(m.turns, room.ar[0..points], room.ai[0..points], mut out[0..half])
-    } else {
-        after(m.turns, room.br[0..points], room.bi[0..points], mut out[0..half])
-    }
+    let (re, im) = (scratch[0..points], scratch[points..half])
+    if n == 2 { fold_two(m.turns, re, im, mut out[0..half]) }
+    else { fold_four(m.turns, re, im, mut out[0..half]) }
 }
 
 @inline(never)
-priv fn before(turns: [f32], lines: [f32], mut re: [f32], mut im: [f32]) {
-    let points = std.num.min(re.len(), im.len())
+priv fn before(turns: [f32], lines: [f32], mut both: [f32]) {
+    let points = both.len() / 2
     let (cosines, sines) = (turns[0..points], turns[points..2 * points])
     let half = 2 * points
     let i: u64 = 0
@@ -146,59 +140,77 @@ priv fn before(turns: [f32], lines: [f32], mut re: [f32], mut im: [f32]) {
         let y = mix(load(down, 4), 3, 1, load(down, 0), 3, 1)
         let wr = load(cosines, i)
         let wi = load(sines, i)
-        store(x * wr + y * wi, mut re, i)
-        store(y * wr - x * wi, mut im, i)
+        store(x * wr + y * wi, mut both, i)
+        store(y * wr - x * wi, mut both, points + i)
         i += 4
     }
 }
 
+// Rotate two opposite columns and interleave their contributions directly
+// in the final block. No extra FFT output is needed between the two steps.
+@inline(always)
+priv fn fold_pair(
+    turns: [f32], mut out: [f32], i: u64, j: u64,
+    ar: simd<f32, 4>, ai: simd<f32, 4>, br: simd<f32, 4>, bi: simd<f32, 4>,
+) {
+    let n = turns.len() / 2
+    let (ac, asn) = (load(turns, i), load(turns, n + i))
+    let (bc, bsn) = (load(turns, j), load(turns, n + j))
+    let even = ar * ac + ai * asn
+    let odd = backwards(br * bsn - bi * bc)
+    store_two(weave_low(even, odd), weave_high(even, odd), mut out[2 * i..2 * i + 8])
+    let other = br * bc + bi * bsn
+    let back = backwards(ar * asn - ai * ac)
+    store_two(weave_low(other, back), weave_high(other, back), mut out[2 * j..2 * j + 8])
+}
+
 @inline(never)
-priv fn after(turns: [f32], re: [f32], im: [f32], mut out: [f32]) {
-    let points = std.num.min(re.len(), im.len())
-    let (cosines, sines) = (turns[0..points], turns[points..2 * points])
-    let i: u64 = 0
-    while i + 4 <= points {
-        let j = points - 4 - i
-        let even = load(re, i) * load(cosines, i) + load(im, i) * load(sines, i)
-        let odd = load(re, j) * load(sines, j) - load(im, j) * load(cosines, j)
-        let back = backwards(odd)
-        store_two(weave_low(even, back), weave_high(even, back), mut out[2 * i..2 * i + 8])
-        i += 4
+priv fn fold_two(turns: [f32], re: [f32], im: [f32], mut out: [f32]) {
+    let m = re.len() / 2
+    for k in 0..m / 8 {
+        let i = 4 * k
+        let j = m - 4 - i
+        let (ar, ai, br, bi) = (load(re, i), load(im, i), load(re, m + i), load(im, m + i))
+        let (cr, ci, dr, di) = (load(re, j), load(im, j), load(re, m + j), load(im, m + j))
+        fold_pair(turns, mut out, i, m + j, ar + br, ai + bi, cr - dr, ci - di)
+        fold_pair(turns, mut out, j, m + i, cr + dr, ci + di, ar - br, ai - bi)
+    }
+}
+
+@inline(always)
+priv fn column4(re: [f32], im: [f32], m: u64, i: u64) -> Four {
+    cross(
+        load(re, i), load(im, i), load(re, m + i), load(im, m + i),
+        load(re, 2 * m + i), load(im, 2 * m + i), load(re, 3 * m + i), load(im, 3 * m + i),
+    )
+}
+
+@inline(never)
+priv fn fold_four(turns: [f32], re: [f32], im: [f32], mut out: [f32]) {
+    let m = re.len() / 4
+    // For the smallest legal block (64 samples), both indices are zero.
+    for k in 0..(m + 7) / 8 {
+        let i = 4 * k
+        let j = m - 4 - i
+        let a = column4(re, im, m, i)
+        let b = column4(re, im, m, j)
+        fold_pair(turns, mut out, i, 3 * m + j, a.r0, a.i0, b.r3, b.i3)
+        fold_pair(turns, mut out, m + i, 2 * m + j, a.r1, a.i1, b.r2, b.i2)
+        if i == j { break }
+        fold_pair(turns, mut out, j, 3 * m + i, b.r0, b.i0, a.r3, a.i3)
+        fold_pair(turns, mut out, m + j, 2 * m + i, b.r1, b.i1, a.r2, a.i2)
     }
 }
 
 /// One round of a Stockham FFT: `n` points still to combine, `stride` transforms side by side.
-priv fn fft_round(n: u64, stride: u64, w: [f32], xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
-    if n == 2 {
-        round_of_two(xr, xi, mut yr, mut yi)
-    } else if n == 4 {
-        round_last(xr, xi, mut yr, mut yi)
-    } else if stride == 1 {
-        round_first(w, xr, xi, mut yr, mut yi)
+priv fn fft_round(stride: u64, w: [f32], xr: [f32], xi: [f32], mut y: [f32]) {
+    if stride == 1 {
+        round_first(w, xr, xi, mut y)
     } else if stride == 4 {
-        round_second(w, xr, xi, mut yr, mut yi)
+        round_second(w, xr, xi, mut y)
     } else {
-        round_middle(stride, w, xr, xi, mut yr, mut yi)
+        round_middle(stride, w, xr, xi, mut y)
     }
-}
-
-@inline(never)
-priv fn round_of_two(xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
-    halve(xr, mut yr)
-    halve(xi, mut yi)
-}
-
-@inline(always)
-priv fn halve(x: [f32], mut y: [f32]) {
-    let m = x.len() / 2
-    add_all(x[0..m], x[m..2 * m], splat(1.0), mut y[0..m])
-    add_all(x[0..m], x[m..2 * m], splat(-1.0), mut y[m..2 * m])
-}
-
-/// `a + sign * b`.
-@inline(always)
-priv fn add_all(a: [f32], b: [f32], sign: simd<f32, 4>, mut out: [f32]) {
-    for k in 0..out.len() / 4 { store(load(a, 4 * k) + load(b, 4 * k) * sign, mut out, 4 * k) }
 }
 
 /// Four transforms of four points: the sums a round makes of `a`, `b`, `c` and `d`, before their turns.
@@ -223,30 +235,9 @@ priv fn cross(
     Four { r0: pr + sr, i0: pi + si, r1: qr + ti, i1: qi - tr, r2: pr - sr, i2: pi - si, r3: qr - ti, i3: qi + tr }
 }
 
-@inline(never)
-priv fn round_last(xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
-    let m = xr.len() / 4
-    let (ar, br, cr, dr) = (xr[0..m], xr[m..2 * m], xr[2 * m..3 * m], xr[3 * m..4 * m])
-    let (ai, bi, ci, di) = (xi[0..m], xi[m..2 * m], xi[2 * m..3 * m], xi[3 * m..4 * m])
-    for k in 0..m / 4 {
-        let i = 4 * k
-        let f = cross(
-            load(ar, i), load(ai, i), load(br, i), load(bi, i), load(cr, i), load(ci, i), load(dr, i), load(di, i),
-        )
-        store(f.r0, mut yr, i)
-        store(f.i0, mut yi, i)
-        store(f.r1, mut yr, i + m)
-        store(f.i1, mut yi, i + m)
-        store(f.r2, mut yr, i + 2 * m)
-        store(f.i2, mut yi, i + 2 * m)
-        store(f.r3, mut yr, i + 3 * m)
-        store(f.i3, mut yi, i + 3 * m)
-    }
-}
-
 /// The first round has no transforms side by side, so it does four neighbours at once and turns them over.
 @inline(never)
-priv fn round_first(w: [f32], xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+priv fn round_first(w: [f32], xr: [f32], xi: [f32], mut y: [f32]) {
     let m = xr.len() / 4
     let (ar, br, cr, dr) = (xr[0..m], xr[m..2 * m], xr[2 * m..3 * m], xr[3 * m..4 * m])
     let (ai, bi, ci, di) = (xi[0..m], xi[m..2 * m], xi[2 * m..3 * m], xi[3 * m..4 * m])
@@ -260,14 +251,14 @@ priv fn round_first(w: [f32], xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]
         let (r1, i1) = turned(f.r1, f.i1, load(w1r, i), load(w1i, i))
         let (r2, i2) = turned(f.r2, f.i2, load(w2r, i), load(w2i, i))
         let (r3, i3) = turned(f.r3, f.i3, load(w3r, i), load(w3i, i))
-        store_columns(f.r0, r1, r2, r3, mut yr[4 * i..4 * i + 16])
-        store_columns(f.i0, i1, i2, i3, mut yi[4 * i..4 * i + 16])
+        store_columns(f.r0, r1, r2, r3, mut y[4 * i..4 * i + 16])
+        store_columns(f.i0, i1, i2, i3, mut y[xr.len() + 4 * i..xr.len() + 4 * i + 16])
     }
 }
 
 /// The second round, with four transforms side by side: one vector.
 @inline(never)
-priv fn round_second(w: [f32], xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+priv fn round_second(w: [f32], xr: [f32], xi: [f32], mut y: [f32]) {
     let m = xr.len() / 4
     let (ar, br, cr, dr) = (xr[0..m], xr[m..2 * m], xr[2 * m..3 * m], xr[3 * m..4 * m])
     let (ai, bi, ci, di) = (xi[0..m], xi[m..2 * m], xi[2 * m..3 * m], xi[3 * m..4 * m])
@@ -282,13 +273,13 @@ priv fn round_second(w: [f32], xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32
         let (r1, i1) = turned(f.r1, f.i1, splat(w1r[k]), splat(w1i[k]))
         let (r2, i2) = turned(f.r2, f.i2, splat(w2r[k]), splat(w2i[k]))
         let (r3, i3) = turned(f.r3, f.i3, splat(w3r[k]), splat(w3i[k]))
-        store_four(f.r0, r1, r2, r3, mut yr[4 * i..4 * i + 16])
-        store_four(f.i0, i1, i2, i3, mut yi[4 * i..4 * i + 16])
+        store_four(f.r0, r1, r2, r3, mut y[4 * i..4 * i + 16])
+        store_four(f.i0, i1, i2, i3, mut y[xr.len() + 4 * i..xr.len() + 4 * i + 16])
     }
 }
 
 @inline(never)
-priv fn round_middle(stride: u64, w: [f32], xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+priv fn round_middle(stride: u64, w: [f32], xr: [f32], xi: [f32], mut y: [f32]) {
     let n = xr.len() / stride / 4
     for p in 0..n {
         let (w1r, w1i) = (splat(w[p]), splat(w[p + n]))
@@ -306,14 +297,14 @@ priv fn round_middle(stride: u64, w: [f32], xr: [f32], xi: [f32], mut yr: [f32],
             let (r2, i2) = turned(f.r2, f.i2, w2r, w2i)
             let (r3, i3) = turned(f.r3, f.i3, w3r, w3i)
             let at = 4 * a + i
-            store(f.r0, mut yr, at)
-            store(f.i0, mut yi, at)
-            store(r1, mut yr, at + stride)
-            store(i1, mut yi, at + stride)
-            store(r2, mut yr, at + 2 * stride)
-            store(i2, mut yi, at + 2 * stride)
-            store(r3, mut yr, at + 3 * stride)
-            store(i3, mut yi, at + 3 * stride)
+            store(f.r0, mut y, at)
+            store(f.i0, mut y, xr.len() + at)
+            store(r1, mut y, at + stride)
+            store(i1, mut y, xr.len() + at + stride)
+            store(r2, mut y, at + 2 * stride)
+            store(i2, mut y, xr.len() + at + 2 * stride)
+            store(r3, mut y, at + 3 * stride)
+            store(i3, mut y, xr.len() + at + 3 * stride)
         }
     }
 }

@@ -10,7 +10,7 @@ pub struct Song {
 /// Its title, or its file's name without the ending.
 pub fn Song.title(s: Song) -> str {
     if !s.tags.title.is_empty() { return s.tags.title.clone() }
-    let name = std.path.file_name(s.path) ?? s.path.clone()
+    let name: view str = std.path.file_name_view(s.path) ?? s.path
     let dot = std.bytes.rfind_byte(name, '.') ?? name.len()
     let stem: view str = name[..dot]
     stem.to_owned()
@@ -24,49 +24,67 @@ pub struct Folder {
 
 /// Whether the name ends like a sound file's.
 pub fn is_sound_name(name: str) -> bool {
-    let ending = (std.path.extension(name) ?? "").lower()
-    match ending {
-        "mp3" | "flac" | "wav" | "wave" => true
-        // Linux can't read these yet.
-        "m4a" | "m4b" => !(std.os.target() is .Linux)
-        "aac" | "aif" | "aiff" | "aifc" | "caf" => std.os.target() is .MacOs
+    let .Some(ext) = std.path.extension_view(name) else { return false }
+    match ext.len() {
+        3 => std.text.eq_ignore_ascii_case(ext, "mp3") || std.text.eq_ignore_ascii_case(ext, "wav") ||
+             (!(std.os.target() is .Linux) && (std.text.eq_ignore_ascii_case(ext, "m4a") || std.text.eq_ignore_ascii_case(ext, "m4b"))) ||
+             (std.os.target() is .MacOs && (std.text.eq_ignore_ascii_case(ext, "aac") ||
+                 std.text.eq_ignore_ascii_case(ext, "aif") || std.text.eq_ignore_ascii_case(ext, "caf")))
+        4 => std.text.eq_ignore_ascii_case(ext, "flac") || std.text.eq_ignore_ascii_case(ext, "wave") ||
+             (std.os.target() is .MacOs && (std.text.eq_ignore_ascii_case(ext, "aiff") || std.text.eq_ignore_ascii_case(ext, "aifc")))
         _ => false
     }
 }
 
-priv struct Look { priv song: Option<Song>, priv path: str }
-
-/// Every sound file in `dir` and the folders in it, in the order of their paths, read on all cores.
+/// Every sound file in `dir` and the folders in it, in the order of their paths, read in parallel.
 /// Hidden files and links to other folders are left out.
 pub fn read_folder(dir: str) -> Folder needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let paths: Vec<str> = []
     let unread: Vec<str> = []
     add_folder(dir, std.sys.Fs.list(dir)?, mut paths, mut unread)
     paths.sort()
-    let looks = std.tasks.par_map_dynamic(paths, 8) { path => look_at(path) }
-    let songs: Vec<Song> = Vec.with_capacity(looks.len())
-    for look in move looks {
-        match move look.song {
-            .Some(song) => songs.push(move song)
-            .None => unread.push(look.path.clone())
-        }
+    let songs: Vec<Song> = Vec.with_capacity(paths.len())
+    for path in move paths { songs.push(Song { path, tags: Tags {} }) }
+    // Give each worker its own range of the final list. No copy of the
+    // paths and no second array of tags while the results are collected.
+    let bad = std.sync.Mutex.new<Vec<str>>([])
+    let count = songs.len()
+    if count <= 8 {
+        look_at(mut songs.items.slice_mut(0, count), bad)
+    } else {
+        // Limit simultaneous file reads on Windows. More opens at once make
+        // even a cached folder slower and keep extra thread stacks committed.
+        let piece = if std.os.target() is .Windows { std.num.max<u64>(8, (count + 2) / 3) } else { 8 }
+        std.tasks.par_for_chunks_mut(mut songs.items.slice_mut(0, count), piece) { _, mut batch => look_at(mut batch, bad) }
+    }
+    let failed = std.sync.Mutex.into_inner(move bad)
+    if !failed.is_empty() {
+        failed.sort()
+        for name in move failed { unread.push(move name) }
+        songs.retain { s => !s.path.is_empty() }
     }
     Folder { songs, unread }
 }
 
-priv fn look_at(path: str) -> Look needs { std.sys.Fs } {
-    try {
-        Look { song: .Some(Song { path: path.clone(), tags: scan(path, false)? }), path: "" }
-    } catch {
-        std.sys.IoError { .. } => Look { song: .None, path: path.clone() }
+priv fn look_at(mut songs: [Song], bad: std.sync.Mutex<Vec<str>>) needs { std.sys.Fs } {
+    let r = new_reader(.Neither)
+    for i in 0..songs.len {
+        let tags = try { scan_tags(mut r, songs[i].path)? } catch {
+            std.sys.IoError { .. } => {
+                bad.with { mut names => names.push(songs[i].path.clone()) }
+                songs[i].path = ""
+                continue
+            }
+        }
+        songs[i].tags = move tags
     }
 }
 
 priv fn add_folder(dir: str, entries: Vec<std.sys.DirEntry>, mut paths: Vec<str>, mut unread: Vec<str>) needs { std.sys.Fs } {
     for e in entries {
         if e.hidden || e.name.starts_with(".") { continue }
-        let path = std.path.join(dir, e.name)
         if e.kind is .Dir {
+            let path = std.path.join(dir, e.name)
             let inner = try { std.sys.Fs.list(path)? } catch {
                 std.sys.IoError { .. } => {
                     unread.push(move path)
@@ -75,7 +93,7 @@ priv fn add_folder(dir: str, entries: Vec<std.sys.DirEntry>, mut paths: Vec<str>
             }
             add_folder(path, inner, mut paths, mut unread)
         } else if is_sound_name(e.name) {
-            paths.push(move path)
+            paths.push(std.path.join(dir, e.name))
         }
     }
 }

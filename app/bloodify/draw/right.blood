@@ -50,23 +50,22 @@ fn draw_now(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             draw_glimpse(mut v, look, s, [Verse { ms: 0, words: x.clone() } for x in ls.slice(0, std.num.min(ls.len(), 3))], song, w)
             gap(mut v, "g3", 16.0)
         }
-        let theirs = s.jam.line.slice(0, std.num.min(s.jam.line.len(), 3))
-        let next: Vec<Entry> = []
-        if !s.jam_led() {
-            for e in s.queue.mine { if theirs.len() + next.len() < 3 { next.push(e) } }
-            for e in s.queue.rest { if theirs.len() + next.len() < 3 { next.push(e) } }
-        }
-        if !next.is_empty() || !theirs.is_empty() {
+        let theirs = std.num.min(s.jam.line.len(), 3)
+        let led = s.jam_led()
+        let mine = if led { 0 } else { std.num.min(s.queue.mine.len(), 3 - theirs) }
+        let next = if led { 0 } else { mine + std.num.min(s.queue.rest.len(), 3 - theirs - mine) }
+        if next + theirs > 0 {
             v.col("next", ui.Box { w: px(w), gap: 0.0, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.05)) }) }) { v =>
                 v.row("h", ui.Box { h: px(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
                     line(mut v, "t", "Next in the queue", .Fill, type_of(15.5, HALF, TEXT))
                     words_button(mut v, "all", "Open", type_of(14.0, REGULAR, DIM), .Show(.Queue))
                 }
-                for i in 0..theirs.len() { v.row_at("jam", i, ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => jam_parts(mut v, look, s, theirs[i], 44.0) } }
-                for i in 0..next.len() {
-                    let n = s.lib.songs.get(next[i].song)
+                for i in 0..theirs { v.row_at("jam", i, ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => jam_parts(mut v, look, s, s.jam.line[i], 44.0) } }
+                for i in 0..next {
+                    let entry = if i < mine { s.queue.mine[i] } else { s.queue.rest[i - mine] }
+                    let n = s.lib.songs.get(entry.song)
                     v.row_ix(i, ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
-                        v.on_click(.Line(next[i].key))
+                        v.on_click(.Line(entry.key))
                         cover(mut v, look, "c", n.cover, n.album, 44.0, 4.0)
                         v.col("w", ui.Box { gap: 0.0 }) { v =>
                             line(mut v, "t", n.name, .Fill, type_of(15.5, REGULAR, TEXT))
@@ -93,6 +92,13 @@ fn draw_glimpse(mut v: ui.View<Msg>, look: Look, s: State, vs: Vec<Verse>, song:
     }
 }
 
+/// The half-open range intersecting the queue viewport, including partial rows.
+fn queue_rows(top: f32, h: f32, n: u64) -> (u64, u64) {
+    if h <= 0.0 || top >= h || n == 0 { return (0, 0) }
+    let first = if top < 0.0 { ((0.0 - top) / LINE_ROW).to_u64() } else { 0 }
+    (std.num.min(first, n), std.num.min(std.f32.ceil((h - top) / LINE_ROW).to_u64(), n))
+}
+
 fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State) {
     let h = s.line_h()
     let off = std.f32.min(s.right_scroll, s.line_most())
@@ -103,19 +109,23 @@ fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State) {
     let (asked, after) = s.jam_rows()
     v.stack("queue", ui.Box { h: .Fill }) { v =>
         // Only what shows is made: the lines have fixed places.
-        for i in 0..asked + after {
-            let y = s.jam_top(i) - off
-            if y > 0.0 - LINE_ROW && y < h { draw_jam_line(mut v, look, s, s.jam.line[i], i, y) }
+        for group in 0u64..2 {
+            let (base, n) = if group == 0 { (0u64, asked) } else { (asked, after) }
+            if n == 0 { continue }
+            let top = jam_top(asked, base) - off
+            let (first, end) = queue_rows(top, h, n)
+            for i in first..end {
+                draw_jam_line(mut v, look, s, s.jam.line[base + i], base + i, top + i.to_f32() * LINE_ROW)
+            }
         }
-        let rows: f32 = s.line_top(true) - off
-        for i in 0..mine {
-            let y = rows + i.to_f32() * LINE_ROW
-            if y > 0.0 - LINE_ROW && y < h { draw_line(mut v, look, s, s.queue.mine[i], y, goal) }
-        }
-        let top = s.line_top(false) - off
-        let first = if top < 0.0 { ((0.0 - top) / LINE_ROW).to_u64() } else { 0 }
-        for i in first..std.num.min(first + (h / LINE_ROW).to_u64() + 2, rest) {
-            draw_line(mut v, look, s, s.queue.rest[i], top + i.to_f32() * LINE_ROW, goal)
+        for group in 0u64..2 {
+            let own = group == 0
+            let top = s.line_top(own) - off
+            let (first, end) = queue_rows(top, h, if own { mine } else { rest })
+            for i in first..end {
+                let e = if own { s.queue.mine[i] } else { s.queue.rest[i] }
+                draw_line(mut v, look, s, e, top + i.to_f32() * LINE_ROW, goal)
+            }
         }
         v.col("heads", ui.Box { h: .Fill, pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
             v.spacer("s", .Fill, px(std.f32.max(18.0 - off, 0.0)))
@@ -131,7 +141,7 @@ fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State) {
             }
         }
         for (key, i, words) in [("jam1", 0u64, if asked > 0 { "Added to the Jam" } else { "Next in the Jam" }), ("jam2", asked, "Next in the Jam")] {
-            let y = s.jam_top(i) - off - 46.0
+            let y = jam_top(asked, i) - off - 46.0
             if i < asked + after && (i > 0 || key == "jam1") && y > -40.0 && y < h { at_y(mut v, key, y, 40.0) { v => line(mut v, "t", words, .Fill, type_of(15.5, HALF, TEXT)) } }
         }
         let own = s.line_top(true) - 46.0 - off
@@ -232,57 +242,94 @@ fn draw_words(mut v: ui.View<Msg>, look: Look, s: State, w: f32, h: f32, size: f
         .Missing => "No words for this song"
         .Plain(ls) => {
             v.scroll("words", ui.Box { h: .Fill, gap: size * 0.4, pad: ui.Insets { left: size, top: size * 2.0, right: size, bottom: size * 4.0 } }) { v =>
-                for i in 0..ls.len() { v.item_styled(i, ls[i], v.style(set_in(ls[i], type_of(size * 0.8, HALF, 0xd9cfd0)))) }
+                let st = type_of(size * 0.8, HALF, 0xd9cfd0)
+                if std.os.target() is .Linux {
+                    for i in 0..ls.len() { v.item_styled(i, ls[i], v.style(set_in(ls[i], st))) }
+                } else {
+                    let style = v.style(st)
+                    for i in 0..ls.len() { v.item_styled(i, ls[i], style) }
+                }
             }
             return
         }
         .Timed(vs) => {
-            draw_verses(mut v, s, vs, w, h, size)
-            return
+            if vs.is_empty() { "No words for this song" } else {
+                draw_verses(mut v, look, s, vs, w, h, size)
+                return
+            }
         }
     }
     v.col("quiet", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
-        if quiet.is_empty() { spinner(mut v, "s", 40.0, ink(BLOOD)) } else { v.text("t", quiet, v.style(type_of(15.5, MEDIUM, FAINT))) }
+        if quiet.is_empty() { spinner(mut v, s, "s", 40.0, ink(BLOOD)) } else { v.text("t", quiet, v.style(type_of(15.5, MEDIUM, FAINT))) }
     }
 }
 
-/// How the lines of the words stand for a panel `w` wide: the rows of each as they break, and where each begins.
-struct Laid { rows: Vec<Vec<str>>, tops: Vec<f32>, row: f32, air: f32 }
+/// Keep offsets only. Wrapped lyrics can be long, and almost all rows are off screen.
+struct Laid { lines: Vec<LineAt>, spans: Vec<(u64, u64)>, row: f32, air: f32 }
+@derive(Copy)
+struct LineAt { top: f32, first: u64 }
+
+fn line_text(words: str) -> view str from { words } {
+    if words.is_empty() { if std.os.target() is .Linux { "•••" } else { "♪" } } else { words }
+}
 
 fn lay_verses(mut v: ui.View<Msg>, vs: Vec<Verse>, w: f32, size: f32) -> Laid {
-    let l = Laid { rows: [], tops: [], row: std.f32.ceil(size * 1.28), air: std.f32.ceil(size * 0.75) }
-    let y: f32 = 0.0
+    let l = Laid { lines: Vec.with_capacity(vs.len() + 1), spans: Vec.with_capacity(vs.len()), row: std.f32.ceil(size * 1.28), air: std.f32.ceil(size * 0.75) }
+    let top: f32 = 0.0
+    let latin = ui.Font.sized(size, BOLD)
     for x in vs {
-        let rows = broken(mut v, if x.words.is_empty() { if std.os.target() is .Linux { "•••" } else { "♪" } } else { x.words }, ui.Font.sized(size, BOLD), w)
-        l.tops.push(y)
-        y += rows.len().to_f32() * l.row + l.air
-        l.rows.push(rows)
+        let first = l.spans.len()
+        l.lines.push(LineAt { top, first })
+        break_rows(mut v, mut l.spans, line_text(x.words), latin, w)
+        top += (l.spans.len() - first).to_f32() * l.row + l.air
     }
-    l.tops.push(y)
+    l.lines.push(LineAt { top, first: l.spans.len() })
     l
 }
 
-fn draw_verses(mut v: ui.View<Msg>, s: State, vs: Vec<Verse>, w: f32, h: f32, size: f32) {
+// One layout per window. The toolkit invalidates this scope when font metrics
+// change or a provisional text measurement is resolved, even on a draw retry.
+struct VerseLayout { key: u64 = 0, revision: u64 = 0, lines: Option<Laid> = .None }
+
+fn draw_verses(mut v: ui.View<Msg>, look: Look, s: State, vs: Vec<Verse>, w: f32, h: f32, size: f32) {
+    let key = stamp([s.words_rev, s.playing, vs.len(), bits(look.k), bits(w), bits(size)])
+    look.verses.with { mut last =>
+        if last.key != key || last.lines.is_none() {
+            last.key = key
+            last.revision += 1
+        }
+        if v.begin_memo("line breaks", last.revision) is .Some(g) {
+            last.lines = .Some(lay_verses(mut v, vs, w - size * 2.2, size))
+            v.end_memo(move g)
+        }
+        if last.lines is .Some(l) { draw_laid(mut v, s, vs, l, h, size) }
+    }
+}
+
+fn draw_laid(mut v: ui.View<Msg>, s: State, vs: Vec<Verse>, l: Laid, h: f32, size: f32) {
     let now = verse_at(vs, s.play.at_ms)
-    let l = lay_verses(mut v, vs, w - size * 2.2, size)
     let n = vs.len()
     // The middle of the sung line stands a little above the panel's middle.
     let lead = h * 0.42
-    let sung = l.tops[now ?? 0]
-    let last = if n > 0 { l.tops[n - 1] } else { 0.0 }
+    let sung = l.lines[now ?? 0].top
+    let last = if n > 0 { l.lines[n - 1].top } else { 0.0 }
     let glide = v.spring("verse", s.words_off ?? sung, motion.SETTLE)
     let off = std.f32.clamp(if s.words_off is .Some(x) && std.os.target() is .MacOs { x } else { glide }, 0.0, last)
     // The lines that show; above the first and below the last there is air, so that these can be sung in the middle too.
     let first: u64 = 0
-    while first + 1 < n && lead + l.tops[first + 1] - off <= 0.0 { first += 1 }
+    let limit = n
+    while first + 1 < limit {
+        let mid = (first + limit) / 2
+        if lead + l.lines[mid].top - off <= 0.0 { first = mid } else { limit = mid }
+    }
     let end = first
-    while end < n && lead + l.tops[end] - off < h { end += 1 }
+    while end < n && lead + l.lines[end].top - off < h { end += 1 }
     let from = if first == 0 { 0 } else { first + 1 }
-    let at = ui.ListAt { first: from, end: end + 1, anchor: from, top: if first == 0 { 0.0 - off } else { lead + l.tops[first] - off }, sticky: .None, count: n + 1 }
+    let at = ui.ListAt { first: from, end: end + 1, anchor: from, top: if first == 0 { 0.0 - off } else { lead + l.lines[first].top - off }, sticky: .None, count: n + 1 }
     v.stack("verses", ui.Box { h: .Fill }) { v =>
         v.list("in", ui.Box { h: .Fill }, at) { v =>
             for b in from..end + 1 {
-                if b == 0 { v.spacer("lead", .Fill, px(lead)) } else { draw_verse(mut v, l, b - 1, now, size) }
+                if b == 0 { v.spacer("lead", .Fill, px(lead)) } else { draw_verse(mut v, l, line_text(vs[b - 1].words), b - 1, now, size) }
             }
         }
         v.on_input { move e => if e.kind is .Wheel { .. } { .Send(.WordsScroll { by: wheel_of(e), from: off, last }) } else { .Pass } }
@@ -292,71 +339,81 @@ fn draw_verses(mut v: ui.View<Msg>, s: State, vs: Vec<Verse>, w: f32, h: f32, si
     }
 }
 
-fn draw_verse(mut v: ui.View<Msg>, l: Laid, i: u64, now: Option<u64>, size: f32) {
+fn draw_verse(mut v: ui.View<Msg>, l: Laid, words: str, i: u64, now: Option<u64>, size: f32) {
     let at = now ?? 0
     let d = std.num.min(if i < at { at - i } else { i - at }, 6).to_f32()
     let color = if now == .Some(i) { ink(0xffffff) } else { white(std.f32.max(0.66 - d * 0.07, 0.2)) }
-    v.stack_at("verse", i, ui.Box { h: px(l.tops[i + 1] - l.tops[i]), pad: ui.Insets { left: size * 0.7, top: 0.0, right: size * 0.7, bottom: 0.0 } }) { v =>
+    v.stack_at("verse", i, ui.Box { h: px(l.lines[i + 1].top - l.lines[i].top), pad: ui.Insets { left: size * 0.7, top: 0.0, right: size * 0.7, bottom: 0.0 } }) { v =>
         v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: size * 0.4, top: l.air * 0.5, right: size * 0.4, bottom: 0.0 } }) { v =>
             v.decorative()
-            for k in 0..l.rows[i].len() { v.row_ix(k, ui.Box { h: px(l.row) }) { v => v.text_box("t", l.rows[i][k], .Fill, px(l.row), v.style(ui.Style { color: .Some(color), font: font_of(l.rows[i][k], ui.Font.sized(size, BOLD)) })) } }
+            let first = l.lines[i].first
+            for k in 0..l.lines[i + 1].first - first {
+                let (a, b) = l.spans[first + k]
+                let text: view str = words[a..b]
+                v.row_ix(k, ui.Box { h: px(l.row) }) { v => v.text_box("t", text, .Fill, px(l.row), v.style(ui.Style { color: .Some(color), font: font_of(text, ui.Font.sized(size, BOLD)) })) }
+            }
         }
         // Only the line that is sung is lit: the one under the pointer gets a ground.
-        unseen(mut v, "b", std.text.join(l.rows[i], " "), ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }, .WordsAt(i))
+        unseen(mut v, "b", words, ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }, .WordsAt(i))
     }
 }
 
 /// Text in rows that fit into `w`: broken at spaces, between the signs of Chinese and Japanese, and inside of a word only
 /// where nothing else helps.
-fn broken(mut v: ui.View<Msg>, text: str, latin: ui.Font, w: f32) -> Vec<str> {
+fn break_rows(mut v: ui.View<Msg>, mut out: Vec<(u64, u64)>, text: str, latin: ui.Font, w: f32) {
     let font = font_of(text, latin)
-    if v.measure_text(text, font) <= w { return [text.clone()] }
-    let out: Vec<str> = []
-    let row: str = ""
-    for piece in pieces(text) {
-        if !row.is_empty() && v.measure_text("$row${piece.trim_end()}", font) > w {
-            out.push(row.trim_end())
-            row = ""
-        }
-        if row.is_empty() && v.measure_text(piece.trim_end(), font) > w {
-            let i: u64 = 0
-            while i < piece.len() {
-                let end = piece.next_grapheme(i)
-                let c = piece[i..end]
-                i = end
-                if !row.is_empty() && v.measure_text("$row$c", font) > w {
-                    out.push(row.clone())
-                    row = ""
-                }
-                row.push(c)
+    if v.measure_text(text, font) <= w { out.push((0, text.len())); return }
+    let first = out.len()
+    let row: u64 = 0
+    let part: u64 = 0
+    for end in piece_ends(text) {
+        let piece: view str = text[part..end]
+        let short = part + std.text.trim_end_view(piece).len()
+        if v.measure_bytes(text[row..short], font) > w {
+            if row < part {
+                out.push((row, row + std.text.trim_end_view(text[row..part]).len()))
+                row = part
             }
-        } else { row.push(piece) }
+            if v.measure_bytes(text[part..short], font) > w {
+                let i: u64 = 0
+                while i < piece.len() {
+                    let next = piece.next_grapheme(i)
+                    if row < part + i && v.measure_bytes(text[row..part + next], font) > w {
+                        out.push((row, part + i))
+                        row = part + i
+                    }
+                    i = next
+                }
+            }
+        }
+        part = end
     }
-    if !row.trim_end().is_empty() { out.push(row.trim_end()) }
-    out
+    let last = std.text.trim_end_view(text[row..text.len()]).len()
+    if last > 0 || out.len() == first { out.push((row, row + last)) }
 }
 
-/// The parts of a text after which it may break.
-fn pieces(text: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let part: str = ""
+/// Byte boundaries after which the text may break. Keep the text in the song as we measure it.
+fn piece_ends(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let part: u64 = 0
     let wide_before = false
-    for c in text.chars() {
+    for (i, c) in std.text.char_indices(text) {
         let u: u32 = c
         let wide = u >= 0x2e80 && u < 0xa4d0 || u >= 0xf900 && u < 0xfb00 || u >= 0xff01 && u < 0xffa0
-        // These never begin a row: closing marks, small kana, the long vowel.
-        let stays = for x in "、。，．・：；？！」』）】〉》ーっゃゅょぁぃぅぇぉッャュョァィゥェォ々".chars() { if x == c { break true } } else { false }
-        if wide_before && !stays || wide && !stays && !part.is_empty() {
-            out.push(part.clone())
-            part = ""
+        if (wide_before || wide) && i > part {
+            // Closing marks, small kana and the length mark never begin a row.
+            let stays = for x in "、。，．・：；？！」』）】〉》ーっゃゅょぁぃぅぇぉッャュョァィゥェォ々".chars() { if x == c { break true } } else { false }
+            if !stays {
+                out.push(i)
+                part = i
+            }
         }
-        std.text.push_char(mut part, c)
         if u == 32 {
-            out.push(part.clone())
-            part = ""
+            part = i + 1
+            out.push(part)
         }
         wide_before = wide
     }
-    if !part.is_empty() { out.push(part) }
+    if part < text.len() { out.push(text.len()) }
     out
 }

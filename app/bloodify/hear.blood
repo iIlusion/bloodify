@@ -2,9 +2,9 @@
 namespace bloodify
 
 /// Gives the songs numbers here, and the rows, which name them by their place, those numbers.
-priv fn State.settle_rows(mut s: State, rows: Vec<Row>, songs: Vec<Song>) -> Vec<Row> {
-    let at = [s.lib.songs.put(x.clone()) for x in songs]
-    [Row { song: at[r.song.to_u64()], mark: r.mark.clone(), added_ms: r.added_ms } for r in rows]
+priv fn State.settle_rows(mut s: State, mut rows: Vec<Row>, move songs: Vec<Song>) {
+    let at = s.lib.songs.put_all(move songs)
+    for r in mut rows { r.song = at[r.song.to_u64()] }
 }
 
 /// The library has two things that are always there: the liked songs, and those on this Mac.
@@ -17,12 +17,17 @@ pub fn State.side_here(mut s: State, move side: Vec<Side>) {
 }
 
 pub fn State.news(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
+    s.receive(move n, mut cmds, .Some(pretend_state))
+}
+
+// The ordinary player never has to link the library of 5,000 demonstration songs.
+fn State.receive(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>, demo: Option<fn() -> State>) {
     s.stirs += 1
-    s.learn(move n, mut cmds)
+    s.learn(move n, mut cmds, demo)
     s.shelve()
 }
 
-priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
+priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>, demo: Option<fn() -> State>) {
     match move n {
         .SignedIn { name } => {
             let of = number_of(name)
@@ -63,7 +68,7 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             if s.offline && !on { s.asks.push(.Library) }
             s.offline = on
         }
-        .Songs(xs) => for x in xs { let _ = s.lib.songs.put(x.clone()) }
+        .Songs(xs) => for x in move xs { let _ = s.lib.songs.put(move x) }
         .Side { side, whole } => {
             // Until the days, the pins and the rest are here, the ones from before hold.
             if !whole {
@@ -77,7 +82,7 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
         }
         .List { list, songs: xs } => {
             let uri = list.uri.clone()
-            list.rows = s.settle_rows(list.rows, xs)
+            s.settle_rows(mut list.rows, move xs)
             // The shelves come after the songs: until then the ones from before stand.
             if list.shelves.is_empty() && s.lib.list(uri) is .Some(o) { list.shelves = o.shelves.clone() }
             if list.banner.is_empty() && s.lib.list(uri) is .Some(o) {
@@ -92,12 +97,13 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.list_here(uri, mut cmds)
         }
         .More { uri, rows, songs: xs } => {
-            let new = s.settle_rows(rows, xs)
-            s.lib.more(uri, new)
+            s.settle_rows(mut rows, move xs)
+            let tail = if s.queue.from == uri { [r.song for r in rows] } else { [] }
+            s.lib.more(uri, move rows)
             if uri == LIKED { s.liked_fresh() }
             s.want_offers()
             // What plays from this list goes on into its new rows.
-            if s.queue.from == uri { s.queue.lengthen([r.song for r in new]) }
+            if s.queue.from == uri { s.queue.lengthen(tail) }
             s.list_here(uri, mut cmds)
         }
         .Shelf { of, shelf } => if of.starts_with(SECTION) { for x in mut s.home { if x.uri == of && shelf.cards.len() > x.cards.len() { x.cards = without_liked(shelf.cards) } } } else { s.lib.shelved(of, shelf) }
@@ -110,10 +116,15 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
         }
         .Home { recent, shelves, chips, part } => {
             s.home_asked_ms = s.today_ms
-            s.recent = without_liked(recent)
-            // The page may show all of a shelf just now, which isn't to become shorter.
-            let open = if s.open_shelf() is .Some(x) { x.to_owned() } else { Shelf { name: "" } }
-            s.home = [if !x.uri.is_empty() && x.uri == open.uri { open.clone() } else { Shelf { cards: without_liked(x.cards), ..x.clone() } } for x in shelves]
+            recent.retain { c => !c.is_liked() }
+            s.recent = recent
+            // Keep the expanded shelf intact. All the others already own their cards.
+            let open = s.open_shelf()
+            for x in mut shelves {
+                if !x.uri.is_empty() && open is .Some(o) && x.uri == o.uri { x = o.to_owned() }
+                else { x.cards.retain { c => !c.is_liked() } }
+            }
+            s.home = shelves
             s.home_chips = chips
             if s.home_part != part { s.scroll.insert("home", 0.0) }
             s.home_part = part
@@ -121,19 +132,28 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
         .Found { text, from, songs: xs, shelves, more, trouble } => {
             let asked = s.query.trim()
             if from > 0 {
-                if text == s.found.text && !s.found.busy { s.found_more(from, xs, shelves, more && trouble.is_empty()) }
+                if text == s.found.text && !s.found.busy { s.found_more(from, move xs, move shelves, more && trouble.is_empty()) }
                 return
             }
             // While one goes on writing, what was found for the first letters shows, unless there is something nearer already.
             let early = text != asked
             if early && (!asked.starts_with(text) || !trouble.is_empty() || !s.found.busy || asked.starts_with(s.found.text) && s.found.text.len() > text.len()) { return }
-            let at = [s.lib.songs.put(x.clone()) for x in xs]
-            s.found = Found { text, songs: at, shelves: [Shelf { name: x.name.clone(), cards: without_liked(x.cards) } for x in shelves], trouble, to: 10, more, busy: early }
+            let at = s.lib.songs.put_all(move xs)
+            for x in mut shelves {
+                x.cards.retain { c => !c.is_liked() }
+                let name = std.mem.replace(mut x.name, "")
+                let cards = std.mem.replace(mut x.cards, [])
+                x = Shelf { name, cards }
+            }
+            s.found = Found { text, songs: at, shelves, trouble, to: 10, more, busy: early }
             if s.found.trouble.is_empty() { s.keep_found() }
             if !early && s.find_only != "Songs" && (s.found_shelf() is .None) { s.find_only = "" }
             s.find_more()
         }
-        .Words { uri, words } => if s.words_of is .Some(k) && s.lib.songs.get(k).uri == uri { s.words = words }
+        .Words { uri, words } => if s.words_of is .Some(k) && s.lib.songs.get(k).uri == uri {
+            s.words = words
+            s.words_rev += 1
+        }
         .Credits { uri, lines, trouble } => if s.credits.uri == uri {
             s.credits.lines = lines
             s.credits.trouble = trouble
@@ -186,8 +206,8 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
         .JamAsked(asked) => s.jam.asked = asked
         .Alike { list, songs, mix } => s.alike_here(list, songs, mix)
         .WentOn { of, songs, why } => s.went_on(of, songs, why, mut cmds)
-        .Pretend => {
-            let p = pretend_state()
+        .Pretend => if demo is .Some(make) {
+            let p = make()
             s.lib = p.lib
             s.finds = []
             s.shelf_of = 0
@@ -197,9 +217,9 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
         }
         .Kept(bytes) => s.kept = .Some(bytes)
         .Where { ticket, lists, done } => if s.adder is .Some(open) && open.ticket == ticket {
-            let a = open.clone()
+            let .Some(a) = std.mem.replace(mut s.adder, .None) else { return }
             // What was ticked meanwhile is newer than what is told.
-            for (uri, has, day) in lists { if !a.has.contains(uri) { a.learn(uri, has, day) } }
+            for (uri, has, day) in move lists { if !a.has.contains(uri) { a.learn(uri, move has, day) } }
             a.done = done
             s.adder = .Some(a)
         }
@@ -217,17 +237,18 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// The next of each kind, behind those that are here.
-priv fn State.found_more(mut s: State, from: u64, xs: Vec<Song>, shelves: Vec<Shelf>, more: bool) {
+priv fn State.found_more(mut s: State, from: u64, move xs: Vec<Song>, move shelves: Vec<Shelf>, more: bool) {
     s.found.coming = false
     if from != s.found.to { return }
     let had = s.found_n()
-    for x in xs {
-        let n = s.lib.songs.put(x.clone())
+    for x in move xs {
+        let n = s.lib.songs.put(move x)
         if !s.found.songs.contains(n) { s.found.songs.push(n) }
     }
-    for x in shelves {
+    for x in move shelves {
         let k = s.found.shelves.find_index({ o => o.name == x.name }) ?? continue
-        for c in x.cards { if !s.found.shelves[k].cards.any({ o => o.uri == c.uri }) { s.found.shelves[k].cards.push(c.clone()) } }
+        let Shelf { cards, .. } = move x
+        for c in move cards { if !s.found.shelves[k].cards.any({ o => o.uri == c.uri }) { s.found.shelves[k].cards.push(c) } }
     }
     s.found.to = from + 50
     // The other kinds may go on, but of this one there is no more.
