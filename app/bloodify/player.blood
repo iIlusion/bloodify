@@ -12,6 +12,8 @@ pub enum ToPlayer {
     Prime { uri: str, ms: u64 }
     /// A song may be wanted soon: the pointer is on it.
     Warm(str)
+    /// A more recent Play displaced this unfinished request.
+    Cancelled(str)
     Opened { uri: str, song: librespot.Song }
     NotOpened { uri: str, why: str, passing: bool, refused: Refused = .No }
     Quit
@@ -278,6 +280,18 @@ pub fn Deck.take(mut d: Deck, move m: ToPlayer, ring: std.sync.Mutex<Ring>, erra
         .Order { o, nth } => {
             d.nth = nth
             d.obey(o, ring, errands, told)
+        }
+        .Cancelled(uri) => {
+            d.asked.retain { x => x != uri }
+            // We may have chosen it again since the library sent this.
+            if d.calm_at == 0 {
+                if d.want is .Some(w) && w.uri == uri {
+                    let first = w.ticket != 0
+                    d.ask(uri, errands, first)
+                } else if d.next is .Some((_, u)) && u == uri {
+                    d.ask(uri, errands)
+                }
+            }
         }
         .Opened { uri, song } => {
             d.asked.retain { x => x != uri }

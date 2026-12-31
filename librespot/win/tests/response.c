@@ -28,6 +28,21 @@ int main(void) {
     Request q = {0};
     uint64_t h = (uintptr_t)&q;
     if (bm_http_ready(h) || !value(h, "unknown", "")) return 1;
+    // Header-only and fragmented replies can still wait. Rejections and EOF cannot.
+    if (!bm_http_pending(h, 171, 0) || !bm_http_pending(h, 0, 0)) return 14;
+    q.status = 206;
+    q.len = 179;
+    q.taken = 9;
+    if (!bm_http_pending(h, 171, 0)) return 15;
+    ++q.len;
+    if (bm_http_pending(h, 171, 0) || !bm_http_pending(h, 0, 0)) return 16;
+    q.len = q.taken = 0;
+    q.status = 404;
+    if (bm_http_pending(h, 171, 0)) return 17;
+    q.status = 206;
+    q.done = true;
+    if (bm_http_pending(h, 171, 0) || bm_http_pending(h, 0, 0)) return 18;
+    q.done = false;
     q.raw = _wcsdup(reply);
     if (!q.raw || !value(h, "X", "") || !value(h, "", "") ||
         !value(h, "X-TES", "") || !value(h, "X-Test-Two", "no") ||

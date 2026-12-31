@@ -315,16 +315,30 @@ size_t bm_http_take(uint64_t h, uint8_t *out, size_t cap) {
     ReleaseSRWLockExclusive(&q->lock);
     return n;
 }
-// Waits until there is something to take or the end came, at most `ms`.
-void bm_http_wait(uint64_t h, uint32_t ms) {
-    Request *q = of(h);
+// A range can have headers or a few bytes without enough data to start.
+// Recheck under the producer's lock, including after a short write.
+static bool needs_bytes(Request *q, uint64_t n, bool range) {
+    if (n == 0) return !q->done;
+    return !q->done && q->len - q->taken < n && (!range || !q->status || q->status == 206);
+}
+static bool wait_for_bytes(Request *q, uint64_t n, uint32_t ms, bool range) {
     ULONGLONG until = GetTickCount64() + ms;
     AcquireSRWLockExclusive(&q->lock);
-    while (!q->done && q->len == q->taken) {
+    while (needs_bytes(q, n, range)) {
         ULONGLONG now = GetTickCount64();
         if (now >= until || !SleepConditionVariableSRW(&q->news, &q->lock, (DWORD)(until - now), 0)) break;
     }
+    bool pending = needs_bytes(q, n, range);
     ReleaseSRWLockExclusive(&q->lock);
+    return pending;
+}
+
+// Waits until there is something to take or the end came, at most `ms`.
+void bm_http_wait(uint64_t h, uint32_t ms) {
+    wait_for_bytes(of(h), 1, ms, false);
+}
+int32_t bm_http_pending(uint64_t h, uint64_t n, uint32_t ms) {
+    return wait_for_bytes(of(h), n, ms, true);
 }
 void bm_http_drop(uint64_t h) {
     Request *q = of(h);

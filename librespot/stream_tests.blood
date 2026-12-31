@@ -74,6 +74,11 @@ priv layer TestRanges: Web {
         packet.len()
     }
     fn wait(_h: u64, _ms: u32) { assert false }
+    fn pending(h: u64, n: u64, ms: u32) -> bool {
+        if n == 0 { assert ms == 16 && h >= 9 && h <= 19; return h == 18 || h == 19 }
+        assert n == OWN_HEADER + 4 && ms == 16 && (h == 1 || h == 17)
+        h == 17
+    }
     fn why(_h: u64) -> str { "" }
     fn drop(_h: u64) {}
     fn talk(_url: str) -> u64 { 0 }
@@ -177,6 +182,55 @@ test "the profile already requested returns its name without a second GET" {
         let p = Profile { query: name_query("me"), h: 3 }
         assert !p.runs()
         assert s.profile_name(p)? == "River"
+    }
+}
+
+test "an interrupted song reuses its first request and enters the cache only on success" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        let g = small_stream()?
+        let o = Opened { uri: g.track.uri, quality: .High, track: g.track.clone(), file: File { id: g.file, format: 1 } }
+        let r = requested(move g, move o, [])
+        assert r.stage is .Bytes { first, .. } && first == 1
+        assert !s.song_pending(mut r)? && s.opened.is_empty()
+        // Only the original handle returns a valid partial response.
+        let .Bytes { song, opened: item, checked, first, until } = move r.stage else { fail Error.NoApp }
+        song.addresses = ["https://unit.invalid/"]
+        let r = SongRequest { stage: .Bytes { song, opened: item, checked, first, until } }
+        let opened = s.finish_song(move r)?
+        assert opened.buffered() == 4 && opened.loads.len() == 1 && opened.loads[0].h == 1
+        assert s.opened.len() == 1
+        opened.close()
+        let .Some(old) = (try s.opened.remove(0)).ok() else { fail Error.NoApp }
+        let pending = SongRequest { stage: .Bytes { song: small_stream()?, opened: old, checked: [], first: 17, until: std.sys.Clock.now() + START_MOST } }
+        assert s.song_pending(mut pending)?
+        pending.drop()
+        assert s.opened.is_empty()
+    }
+}
+
+test "opening can stop while either the catalogue or the address is still arriving" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        s.servers.push("unit.invalid")
+        s.client_token = .Some(Token { text: std.Redacted.new("test"), until: std.u64.MAX })
+        s.access_token = .Some(Token { text: std.Redacted.new("test"), until: std.u64.MAX })
+        let t = Uri.parse("spotify:track:0000000000000000000001")?
+        let r = s.start_song(t, .High, true)?
+        assert r.stage is .Metadata { page, .. } && page.handles == [9]
+        assert (try s.song_pending(mut r)) is .Err(.NotFound { .. })
+        r.drop()
+        let slow = SongRequest { stage: .Metadata { uri: t, quality: .High, streaming: true, page: Reading { handles: [18] } } }
+        assert s.song_pending(mut slow)?
+        slow.drop()
+        let g = small_stream()?
+        let o = Opened { uri: t, quality: .High, track: g.track.clone(), file: File { id: g.file, format: 1 } }
+        let later = SongRequest { stage: .Address { song: g, opened: o, checked: [], h: 19 } }
+        assert s.song_pending(mut later)?
+        later.drop()
+        assert s.opened.is_empty()
     }
 }
 

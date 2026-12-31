@@ -314,6 +314,44 @@ test "a failed first open reports it once and leaves the feeder asleep until a n
     }
 }
 
+test "an old open can be dropped without losing a new choice or a queued successor" {
+    provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
+        let b = bench()
+        let d = Desk { config: librespot.Config {} }
+        let _ = b.deck.take(.Warm("old"), b.ring, b.errands, b.told)
+        b.say(.Play { ticket: 3, uri: "now", from_ms: 0, paused: false })
+        b.say(.Ready { ticket: 4, uri: "next" })
+        d.receive(b.errands)
+        assert d.pick() is .Some(.Errand(.Open(u))) && u == "now"
+        assert d.pick() is .Some(.Errand(.Open(u))) && u == "old"
+        assert d.pick() is .Some(.Errand(.Open(u))) && u == "next"
+        let _ = b.deck.take(.Cancelled("old"), b.ring, b.errands, b.told)
+        assert b.errands.len() == 0
+        // Both may have been requested again before cancellation arrived.
+        let _ = b.deck.take(.Cancelled("next"), b.ring, b.errands, b.told)
+        let _ = b.deck.take(.Cancelled("now"), b.ring, b.errands, b.told)
+        d.receive(b.errands)
+        assert d.pick() is .Some(.Errand(.Open(u))) && u == "now"
+        assert d.pick() is .Some(.Errand(.Open(u))) && u == "next"
+        assert d.pick().is_none() && !b.tales().any({ m => m is .Failed { .. } })
+        b.end()
+    }
+}
+
+test "quit runs before postponed opens, even after a late priority change" {
+    let d = Desk { config: librespot.Config {} }
+    let q: std.sync.Channel<ToLibrary> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move q)
+    let _ = q.try_send(.Errand(.Open("old")))
+    let _ = q.try_send(.Quit)
+    let _ = q.try_send(.Errand(.Open("next")))
+    let _ = q.try_send(.First("next"))
+    d.receive(q)
+    assert d.at_break() is .Some(.Quit)
+    assert d.pick() is .Some(.Quit)
+    assert d.pick() is .Some(.Errand(.Open(u))) && u == "next"
+}
+
 test "a click promotes a pending open only once and leaves the following songs queued" {
     provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
         let b = bench()

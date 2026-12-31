@@ -176,16 +176,30 @@ size_t bm_http_take(uint64_t h, uint8_t *out, size_t cap) {
     }
 }
 
-// Waits until there is something to take or the end came, at most `ms`.
-void bm_http_wait(uint64_t h, uint32_t ms) {
+// For a range, stop on a non-206 status. With n == 0 wait for completion.
+static BOOL needs_bytes(BMRequest *q, uint64_t n, BOOL range) {
+    if (n == 0) return !q->done;
+    NSInteger status = q->response.statusCode;
+    return !q->done && q->data.length - q->taken < n && (!range || !status || status == 206);
+}
+static BOOL wait_for_bytes(uint64_t h, uint64_t n, uint32_t ms, BOOL range) {
     @autoreleasepool {
         BMRequest *q = of(h);
         NSDate *until = [NSDate dateWithTimeIntervalSinceNow:ms / 1000.0];
         [q->lock lock];
-        while (!q->done && q->data.length == q->taken)
+        while (needs_bytes(q, n, range))
             if (![q->lock waitUntilDate:until]) break;
+        BOOL pending = needs_bytes(q, n, range);
         [q->lock unlock];
+        return pending;
     }
+}
+
+void bm_http_wait(uint64_t h, uint32_t ms) {
+    wait_for_bytes(h, 1, ms, NO);
+}
+int32_t bm_http_pending(uint64_t h, uint64_t n, uint32_t ms) {
+    return wait_for_bytes(h, n, ms, YES);
 }
 
 void bm_http_drop(uint64_t h) {
