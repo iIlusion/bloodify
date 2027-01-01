@@ -4,7 +4,7 @@
 
 A Spotify player with **Windows first**, and for Mac and Linux too. It plays your Spotify library and the songs on your computer, and turns into a full-window visualizer. The local Windows build takes about 5.1 MiB including fonts and licenses.
 
-[Spotify features still missing](docs/spotify-vs-bloodify.pt-BR.md) · [Windows benchmarks and how to repeat them](docs/desempenho-windows.pt-BR.md) (both in Portuguese)
+[Spotify features still missing](docs/spotify-vs-bloodify.pt-BR.md) · [First playback and performance in 0.3.5](docs/primeira-faixa-windows.pt-BR.md) · [Windows benchmarks for 0.3.4](docs/desempenho-windows.pt-BR.md) (in Portuguese)
 
 ## Why this fork
 
