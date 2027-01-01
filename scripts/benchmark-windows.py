@@ -236,6 +236,21 @@ def window(pid):
     return found[0] if found else None
 
 
+def wait_for_controls(proc, hwnd):
+    # The window can appear before it has a handler for the taskbar's Play.
+    # bl_setup installs the subclass before setting the large window icon.
+    send = U.SendMessageTimeoutW
+    send.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, ct.POINTER(ct.c_size_t)]
+    send.restype = w.LPARAM
+    end = time.perf_counter() + 15
+    while proc.poll() is None and time.perf_counter() < end:
+        icon = ct.c_size_t()
+        if send(hwnd, 0x007F, 1, 0, 2, 180, ct.byref(icon)) and icon.value:  # WM_GETICON, ICON_BIG
+            return
+        time.sleep(0.012)
+    raise RuntimeError("Bloodify did not finish setting up its window controls.")
+
+
 def meter(pid):
     for session in AudioUtilities.GetAllSessions():
         if session.ProcessId == pid:
@@ -462,7 +477,10 @@ def run(exe, folder, args, data):
             time.sleep(args.warm)
             measure(name, args.seconds, audio, hidden)
 
-        time.sleep(args.warm)
+        warm_until = time.perf_counter() + args.warm
+        wait_for_controls(proc, hwnd)
+        data["controls_s"] = round(time.perf_counter() - start, 3)
+        time.sleep(max(0, warm_until - time.perf_counter()))
         measure("open", args.idle)
         if args.play_minimized:
             send(hwnd, "minimize")
