@@ -15,8 +15,15 @@ priv const READ_AHEAD: u64 = 1_310_720
 priv const PIECE: u64 = 65_536
 /// So much stays behind the reader, for a short jump back.
 priv const KEEP_BEHIND: u64 = 2_097_152
-/// What the disk has is read from there when its turn comes, and doesn't stay.
+/// Read two pieces ahead from disk.
 priv const DISK_AHEAD: u64 = 131_072
+
+/// Windows can keep a range and a piece ahead when those bytes are
+/// already on their way to disk, without requesting more data.
+priv fn near_reader(g: Song, i: u64) -> bool {
+    let ahead = if std.os.target() is .Windows { PIECE + LOAD_MOST } else { DISK_AHEAD }
+    i * PIECE + PIECE > g.at && i * PIECE < g.at + ahead
+}
 
 @derive(Copy)
 priv struct Load { h: u64, from: u64, to: u64, got: u64 }
@@ -501,7 +508,7 @@ priv fn tidy(mut g: Song) {
     // Loads on their way may reach a little further than `ahead`.
     let high = std.num.min(g.at + std.num.min(g.ahead, g.size) + 2 * LOAD_MOST, g.size)
     for i in 1..g.pieces.len() {
-        let near = i * PIECE + PIECE > g.at && i * PIECE < g.at + DISK_AHEAD
+        let near = near_reader(g, i)
         if g.pieces[i].is_empty() || near || (i >= low && i * PIECE < high && !has_mark(g, i)) { continue }
         g.pieces[i] = []
         forget_span(mut g.have, i * PIECE, std.num.min((i + 1) * PIECE, g.size))

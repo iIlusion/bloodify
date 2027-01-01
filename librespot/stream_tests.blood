@@ -179,13 +179,68 @@ priv layer PendingWrites: Disk {
     fn length(_h: u64) -> u64 { 0 }
     fn get(_h: u64, _at: u64, mut _out: [u8]) -> bool { false }
     fn prepare(_h: u64, _at: u64, _n: u64) -> bool { true }
-    fn put(_h: u64, _at: u64, _data: [u8], _mark_at: u64, _mark: [u8]) -> bool { false }
+    // Handle 2 accepts a queued write but cannot supply a read yet.
+    fn put(h: u64, _at: u64, _data: [u8], _mark_at: u64, _mark: [u8]) -> bool { h == 2 }
     fn state(_h: u64) -> DiskState { .Busy }
     fn close(_h: u64) {}
     fn note(_name: str) -> Vec<u8> { [] }
     fn put_note(_name: str, _data: [u8]) {}
     fn size() -> u64 { 0 }
     fn clear() {}
+}
+
+priv fn feed_test_range(mut g: Song, from: u64) needs { Web, Disk, Journal, std.sys.Clock } {
+    let l = Load { h: 2, from, to: from + LOAD_MOST, got: LOAD_MOST }
+    g.fill = .Some(l)
+    let bytes: Vec<u8> = Vec.filled(LOAD_MOST, 42)
+    g.cipher.apply(from, mut bytes)
+    g.fill_bytes = bytes
+    assert fill_go_on(mut g, l) == 50 && g.fill is .None
+}
+
+test "a cache fill supplies only nearby music and releases it after the reader moves on" {
+    provide { std.sys.Host, TestRanges, PendingWrites, Journal.Quiet } {
+        let g = small_stream()?
+        disk_new(mut g, 24 * PIECE)
+        g.disk = 2
+        g.begun = true
+        g.at = 2 * PIECE
+        let partial = Load { h: 2, from: 2 * PIECE, to: 6 * PIECE, got: 53 }
+        g.fill_bytes = Vec.filled(53, 0)
+        g.fill = .Some(partial)
+        assert fill_go_on(mut g, partial) > 0 && g.held() == 0 && g.cached == 0
+        feed_test_range(mut g, 2 * PIECE)
+        feed_test_range(mut g, 6 * PIECE)
+        assert g.cached == 2 * LOAD_MOST
+        if std.os.target() is .Windows {
+            assert g.buffered() == PIECE + LOAD_MOST
+            assert g.held() == g.buffered()
+            assert g.pieces[2][0] == 42 && g.pieces[6][PIECE - 1] == 42
+        } else { assert g.held() == 0 }
+        g.seek(12 * PIECE)
+        assert g.held() == 0 && g.cached == 2 * LOAD_MOST
+        g.close()
+    }
+}
+
+test "prefetch leaves a parked song and a pending foreground range alone" {
+    provide { std.sys.Host, TestRanges, PendingWrites, Journal.Quiet } {
+        let g = small_stream()?
+        disk_new(mut g, 24 * PIECE)
+        g.disk = 2
+        feed_test_range(mut g, 0)
+        assert g.held() == 0
+        g.at = LOAD_MOST
+        g.begun = true
+        g.loads.push(Load { h: 2, from: LOAD_MOST, to: 2 * LOAD_MOST, got: 0 })
+        feed_test_range(mut g, LOAD_MOST)
+        assert g.held() == 0 && g.loads.len() == 1
+        g.at = 2 * LOAD_MOST
+        g.after_head = 14 * PIECE
+        feed_test_range(mut g, 2 * LOAD_MOST)
+        assert g.held() == 0 && g.cached == 3 * LOAD_MOST
+        g.close()
+    }
 }
 
 test "slow disk writes delay background fetches but never the reader" {

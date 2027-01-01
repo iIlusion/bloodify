@@ -126,7 +126,7 @@ priv fn disk_take(mut g: Song, i: u64) -> bool needs { Disk, Journal } {
     true
 }
 
-/// Install a complete piece after it has passed the checksum in disk_find or disk_take.
+/// Install a complete piece received directly or checked against its disk mark.
 priv fn use_piece(mut g: Song, i: u64, move b: Vec<u8>) {
     g.cipher.apply(i * PIECE, mut b)
     let n = b.len()
@@ -236,7 +236,15 @@ priv fn fill_go_on(mut g: Song, now: Load) -> u64 needs { Web, Disk, Journal, st
             let i = (from + done) / PIECE
             let n = piece_len(g, i)
             if bytes.len() - done < n { break }
-            if !has_mark(g, i) { disk_keep(mut g, i, bytes[done..done + n]) }
+            if !has_mark(g, i) {
+                disk_keep(mut g, i, bytes[done..done + n])
+                // These bytes are about to be played. A pending cache write
+                // should not force the reader to fetch them from disk again.
+                if std.os.target() is .Windows && g.begun && g.after_head == 0 && near_reader(g, i) &&
+                    g.pieces[i].is_empty() && !on_its_way(g, i) {
+                    use_piece(mut g, i, owned(bytes[done..done + n]))
+                }
+            }
             done += n
         }
         if done > 0 { bytes.drop_front(done) }
