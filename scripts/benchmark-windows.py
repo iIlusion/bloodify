@@ -23,7 +23,7 @@ from pathlib import Path
 
 if sys.platform != "win32":
     raise SystemExit("The benchmark uses Windows process counters and WASAPI.")
-from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+from windows_audio import ProcessMeter
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "out" / "bench"
@@ -251,13 +251,6 @@ def wait_for_controls(proc, hwnd):
     raise RuntimeError("Bloodify did not finish setting up its window controls.")
 
 
-def meter(pid):
-    for session in AudioUtilities.GetAllSessions():
-        if session.ProcessId == pid:
-            return session._ctl.QueryInterface(IAudioMeterInformation)
-    return None
-
-
 def counters(handle):
     mem = Memory()
     mem.cb = ct.sizeof(mem)
@@ -356,7 +349,7 @@ def sample(proc, hwnd, home, phase, seconds, interval, audio=None):
         row = counters(handle)
         row["minimized"] = bool(U.IsIconic(hwnd))
         row["focused"] = U.GetForegroundWindow() == hwnd
-        row["signal"] = audio.GetPeakValue() if audio else 0
+        row["signal"] = (audio.read() or 0) if audio else 0
         rows.append(row)
         dt = row["t"] - rows[0]["t"]
         if dt >= seconds:
@@ -414,9 +407,9 @@ def send(hwnd, action):
 
 def await_audio(proc):
     deadline = time.perf_counter() + 10
+    audio = ProcessMeter(proc.pid)
     while time.perf_counter() < deadline and proc.poll() is None:
-        audio = meter(proc.pid)
-        if audio and audio.GetPeakValue() > 0:
+        if audio.read():
             return audio
         time.sleep(0.1)
     raise RuntimeError("No audio on the test process's WASAPI session.")
@@ -430,7 +423,7 @@ def jumps(proc, hwnd, audio):
         before = counters(handle)
         send(hwnd, "right" if direction == "R" else "left")
         time.sleep(0.54)
-        if proc.poll() is not None or U.IsHungAppWindow(hwnd) or audio.GetPeakValue() <= 0:
+        if proc.poll() is not None or U.IsHungAppWindow(hwnd) or not audio.read():
             raise RuntimeError("No signal or no response after a seek.")
         readings.append(round((counters(handle)["cycles"] - before["cycles"]) / 1e6, 3))
         time.sleep(0.12)
@@ -525,7 +518,7 @@ def run(exe, folder, args, data):
         paused = time.perf_counter()
         send(hwnd, "toggle")
         time.sleep(1)
-        if U.IsIconic(hwnd) or audio.GetPeakValue() > 0:
+        if U.IsIconic(hwnd) or audio.read():
             raise RuntimeError("Restore or pause failed.")
         if args.pause_seconds:
             measure("paused", args.pause_seconds, audio)

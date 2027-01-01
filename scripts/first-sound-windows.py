@@ -1,4 +1,4 @@
-"""Observe one manual Bloodify launch on the default Windows audio output.
+"""Observe one manual Bloodify launch across active Windows audio outputs.
 
 Start this before opening Bloodify. Includes time spent choosing a track.
 No playback commands, keystrokes, track metadata or audio samples are collected.
@@ -16,7 +16,7 @@ if sys.platform != "win32":
 
 import psutil
 from comtypes import COMError
-from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+from windows_audio import ProcessMeter
 
 
 def find_app(exe):
@@ -29,17 +29,6 @@ def find_app(exe):
         except (psutil.Error, OSError):
             continue
     return None
-
-
-def meters_for(pid):
-    meters = []
-    for session in AudioUtilities.GetAllSessions():
-        try:
-            if session.ProcessId == pid:
-                meters.append(session._ctl.QueryInterface(IAudioMeterInformation))
-        except COMError:
-            continue  # A session can end between enumerating and reading it.
-    return meters
 
 
 def observe(exe, timeout):
@@ -59,19 +48,11 @@ def observe(exe, timeout):
     created = app.create_time()
     origin = time.monotonic() - (time.time() - created)
     last_silent = None
-    refresh = 0
-    meters = []
+    meter = ProcessMeter(app.pid)
     while time.monotonic() < end:
         if not app.is_running():
             raise SystemExit("Bloodify closed before a signal was observed.")
-        if time.monotonic() >= refresh:
-            meters = meters_for(app.pid)
-            refresh = time.monotonic() + (0.5 if meters else 0.06)
-        try:
-            peak = max((meter.GetPeakValue() for meter in meters), default=None)
-        except COMError:
-            refresh = 0
-            peak = None
+        peak = meter.read()
         ms = round(1000 * (time.monotonic() - origin), 1)
         if peak is not None and peak > 0:
             cpu = app.cpu_times()
@@ -84,7 +65,7 @@ def observe(exe, timeout):
         if peak == 0:
             last_silent = ms
         time.sleep(0.025)
-    raise SystemExit("No signal detected for Bloodify on the default output.")
+    raise SystemExit("No signal detected for Bloodify on any active output.")
 
 
 def main():

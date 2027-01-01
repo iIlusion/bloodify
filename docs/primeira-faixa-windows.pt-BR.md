@@ -371,6 +371,10 @@ O [medidor de primeiro som](../scripts/first-sound-windows.py) observa o aplicat
 & $py scripts\first-sound-windows.py
 ```
 
-O campo `process_to_first_observed_signal_ms` mede da criação do processo ao primeiro sinal positivo observado nas sessões do Bloodify na saída padrão do Windows. **Inclui o tempo que você levou para escolher a música.** O campo `last_observed_silence_ms` indica quando houve uma leitura anterior com nível zero. Pode ficar vazio se já havia áudio quando o medidor encontrou a sessão. A frequência das leituras, a carga do PC e o silêncio no começo da faixa influem no resultado.
+O Windows permite escolher uma saída diferente para cada aplicativo. Os dois scripts usam [windows_audio.py](../scripts/windows_audio.py) para localizar o processo do Bloodify. Mantenha os três arquivos na mesma pasta. O medidor verifica primeiro a saída padrão. Se não encontrar sinal do processo ali, procura nas outras saídas ativas. Ele preserva as leituras de silêncio e volta a procurar a sessão se ela mudar durante o teste.
+
+A versão dos scripts na tag `v0.3.5` observa apenas a saída padrão. Para testar uma saída específica do aplicativo, use os scripts atualizados da `main` do fork. A correção do medidor não exige reinstalação.
+
+O campo `process_to_first_observed_signal_ms` mede da criação do processo ao primeiro sinal positivo observado nas sessões do Bloodify em uma saída de reprodução do Windows. **Inclui o tempo que você levou para escolher a música.** O campo `last_observed_silence_ms` indica quando houve uma leitura anterior com nível zero. Pode ficar vazio se já havia áudio quando o medidor encontrou a sessão. A frequência das leituras, a carga do PC e o silêncio no começo da faixa influem no resultado.
 
 O script também mostra o tempo de CPU acumulado do processo e o total de memória residente nessa leitura. Não aciona o player, não registra comandos nem grava áudio. Sai sozinho depois da primeira medição ou ao fim de 90 segundos. Para a versão portátil, acrescente `--exe` e o caminho do executável. Para comparar ensaios, use a mesma posição, faixa e saída de áudio. Registre em separado se a música já estava em cache e se foi a primeira seleção após abrir.
