@@ -1730,6 +1730,25 @@ test "a press keeps its row lit, a drag does not" {
     assert r.s.drag is .Some(d) && d.live && r.s.lit.is_none()
 }
 
+test "the first scene can hold a scrolled playlist and queue in a tall window" {
+    let s = pretend_state()
+    s.w = 1920.0
+    s.h = 1010.0
+    s.place = .List("spotify:playlist:p0")
+    s.right = .Queue
+    s.scroll.insert("spotify:playlist:p0", 602.0)
+    s.right_scroll = 192.0
+    let cap = s.scene_capacity(true)
+    let look = a_look()
+    defer look.close()
+    let w = ui.Scene.open<Msg>(cap, s.w, s.h)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+    assert w.node_count() <= cap
+    assert s.scene_capacity(false) < cap
+    let guest = State { who: .Guest, guest: true }
+    assert guest.scene_capacity(true) == guest.scene_capacity(false)
+}
+
 test "an artist's menu offers a radio, and it goes to the artist's radio" {
     let s = pretend_state()
     let cmds = ui.Cmds.new<Msg>()

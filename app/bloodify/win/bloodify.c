@@ -24,7 +24,7 @@
 #include "artwork.h"
 
 // The same as in `build.sh`; `release.sh` makes sure of it.
-#define VERSION "0.3.4"
+#define VERSION "0.3.5"
 
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 float blood_ui_ui_scale(uint64_t host);
@@ -594,7 +594,11 @@ static void keep_place(void) {
     DWORD n;
     if (f != INVALID_HANDLE_VALUE) { WriteFile(f, &p, sizeof p, &n, NULL); CloseHandle(f); }
 }
-static void take_place(void) {
+// Read the placement once, before the toolkit reserves the first scene.
+// Applying it still waits for the window and its subclass to be ready.
+static WINDOWPLACEMENT g_initial;
+void bl_before(void) {
+    g_initial.length = 0;
     WINDOWPLACEMENT p = { 0 };
     wchar_t path[MAX_PATH + 32];
     if (!place_file(path, MAX_PATH + 32)) return;
@@ -609,6 +613,12 @@ static void take_place(void) {
     bool large = p.showCmd == SW_SHOWMAXIMIZED || (p.showCmd == SW_SHOWMINIMIZED && p.flags & WPF_RESTORETOMAXIMIZED);
     p.showCmd = large ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
     p.flags = 0;
+    g_initial = p;
+}
+
+static void take_place(void) {
+    if (!g_initial.length) return;
+    WINDOWPLACEMENT p = g_initial;
     // Twice: on the way to a screen of another scale the toolkit makes the window as much larger or smaller, and the next
     // start would do it again.
     SetWindowPlacement(g_window, &p);
@@ -768,12 +778,27 @@ int32_t bl_alone(void) {
 }
 
 // Only macOS keeps the thread meanwhile in a way that the toolkit doesn't follow by itself.
-void bl_before(void) {}
 int32_t bl_follow(void) { return 0; }
 // While the window is moved or pulled the visuals keep their pixels, and are stretched.
 int32_t bl_live(void) { return atomic_load(&g_pulled); }
 void bl_size(double *w, double *h) {
     RECT r = { 0 };
+    if (!g_window && g_initial.length) {
+        // A hint in logical points. For a maximized window, the saved rectangle
+        // describes the unmaximized size, so use the monitor's work area.
+        r = g_initial.rcNormalPosition;
+        if (g_initial.showCmd == SW_SHOWMAXIMIZED) {
+            MONITORINFO info = { .cbSize = sizeof info };
+            if (!GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &info)) return;
+            r = info.rcWork;
+        }
+        double k = GetDpiForSystem() / 96.0;
+        if (k > 0) {
+            *w = ((double)r.right - r.left) / k;
+            *h = ((double)r.bottom - r.top) / k;
+        }
+        return;
+    }
     // Put away, it has no size: the last one stays.
     if (!g_window || IsIconic(g_window) || !GetClientRect(g_window, &r)) return;
     double k = GetDpiForWindow(g_window) / 96.0;
