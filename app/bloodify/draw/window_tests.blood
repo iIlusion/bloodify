@@ -1730,7 +1730,7 @@ test "a press keeps its row lit, a drag does not" {
     assert r.s.drag is .Some(d) && d.live && r.s.lit.is_none()
 }
 
-test "the first scene can hold a scrolled playlist and queue in a tall window" {
+test "growing a tall scene preserves the scrolled playlist and queue" {
     let s = pretend_state()
     s.w = 1920.0
     s.h = 1010.0
@@ -1738,13 +1738,27 @@ test "the first scene can hold a scrolled playlist and queue in a tall window" {
     s.right = .Queue
     s.scroll.insert("spotify:playlist:p0", 602.0)
     s.right_scroll = 192.0
-    let cap = s.scene_capacity(true)
+    // Only Windows supplies a placement hint. Icon implementations differ
+    // across hosts, so compare layout within the same host.
+    let hint = std.os.target() is .Windows
+    let cap = s.scene_capacity(hint)
     let look = a_look()
     defer look.close()
     let w = ui.Scene.open<Msg>(cap, s.w, s.h)
     let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
-    assert w.node_count() <= cap
-    assert s.scene_capacity(false) < cap
+    if hint {
+        assert cap > s.scene_capacity(false)
+        assert w.node_count() <= cap
+    }
+
+    let small = ui.Scene.open<Msg>(256, s.w, s.h)
+    let _ = small.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+    assert small.node_count() > 256 && small.node_count() == w.node_count()
+    let up = ui.key("window").child("all").child("up")
+    let title = up.child("main").child("page").child("song").index(10).child("r").child("w").child("t")
+    let queue = up.child("right").child("queue")
+    assert w.rect_of(title) is .Some(_) && w.rect_of(title) == small.rect_of(title)
+    assert w.rect_of(queue) is .Some(_) && w.rect_of(queue) == small.rect_of(queue)
     let guest = State { who: .Guest, guest: true }
     assert guest.scene_capacity(true) == guest.scene_capacity(false)
 }
