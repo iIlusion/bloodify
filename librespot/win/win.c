@@ -642,7 +642,7 @@ size_t bm_os_version(uint8_t *out, size_t cap) {
 
 typedef struct Staged Staged;
 typedef struct {
-    HANDLE h;
+    _Atomic(HANDLE) h; // first published by the writer for a new song
     Staged *staged;
     CONDITION_VARIABLE staged_done;
     wchar_t *folder, name[46];
@@ -805,7 +805,36 @@ static uint64_t length_of(HANDLE h) { LARGE_INTEGER n; return GetFileSizeEx(h, &
 
 #define ALL_MAY (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
 
-// Opens or makes a file; 0 when that can not be. `afresh` puts a new one in its place.
+// No cache file was found. Let the same writer that receives the first bytes
+// create it. Its queue puts this step before writes and later clear requests.
+static void create_song(Job *j) {
+    File *f = j->file;
+    if (make_folder(f->folder))
+        f->h = CreateFileW(j->folder, GENERIC_READ | GENERIC_WRITE, ALL_MAY, NULL, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    // A different open might have created its own file in the meantime.
+    if (f->h == INVALID_HANDLE_VALUE) f->refused = true;
+}
+
+// A true result transfers the path to the queue. Existing files and any
+// inconclusive lookup still take the ordinary open path.
+static bool defer_new(File *f, wchar_t *path) {
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return false;
+    DWORD e = GetLastError();
+    if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) return false;
+    Job *j = calloc(1, sizeof *j);
+    if (!j) return false;
+    j->file = f;
+    j->folder = path; // this job owns the full path
+    j->run = create_song;
+    f->owners++;
+    if (later(j)) return true;
+    f->owners--;
+    free(j);
+    return false;
+}
+
+// Existing songs are ready for reads on return. A new file can report a
+// zero length until the writer reaches it. Replacements stay synchronous.
 uint64_t bm_disk_open(const uint8_t *folder, size_t fn, const uint8_t *name, size_t nn, uint64_t most, int32_t afresh) {
     File *f = calloc(1, sizeof *f);
     if (!f) return 0;
@@ -813,10 +842,13 @@ uint64_t bm_disk_open(const uint8_t *folder, size_t fn, const uint8_t *name, siz
     f->h = INVALID_HANDLE_VALUE;
     f->folder = wide(folder, fn);
     f->most = most;
-    if (f->folder && f->folder[0] && our_name(name, nn, f->name) && make_folder(f->folder)) {
+    if (f->folder && f->folder[0] && our_name(name, nn, f->name)) {
         wchar_t *p = in_folder(f->folder, f->name);
-        if (p && afresh) DeleteFileW(p);
-        if (p) f->h = CreateFileW(p, GENERIC_READ | GENERIC_WRITE, ALL_MAY, NULL, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (p && !afresh && defer_new(f, p)) return (uint64_t)(uintptr_t)f;
+        if (p && (!afresh || make_folder(f->folder))) {
+            if (afresh) DeleteFileW(p);
+            f->h = CreateFileW(p, GENERIC_READ | GENERIC_WRITE, ALL_MAY, NULL, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        }
         free(p);
     }
     if (f->h == INVALID_HANDLE_VALUE) { close_file(f); return 0; }
@@ -825,7 +857,10 @@ uint64_t bm_disk_open(const uint8_t *folder, size_t fn, const uint8_t *name, siz
     return (uint64_t)(uintptr_t)f;
 }
 static File *file_of(uint64_t h) { return (File *)(uintptr_t)h; }
-uint64_t bm_disk_length(uint64_t h) { return length_of(file_of(h)->h); }
+uint64_t bm_disk_length(uint64_t h) {
+    HANDLE file = file_of(h)->h;
+    return file == INVALID_HANDLE_VALUE ? 0 : length_of(file);
+}
 
 // 1 when all of `out` was filled.
 static bool get_all(HANDLE h, uint64_t at, uint8_t *out, size_t n) {
