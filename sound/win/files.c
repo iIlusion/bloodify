@@ -17,12 +17,14 @@
 #define DR_FLAC_IMPLEMENTATION
 #define DR_FLAC_NO_STDIO
 #define DR_FLAC_NO_OGG
-#define DRFLAC_API static __attribute__((unused))
+// Keep the FLAC reader out of stereo(). Optimise the entry points for
+// size while leaving the inner decoding routines at the normal -O2.
+#define DRFLAC_API static __attribute__((unused, minsize, noinline, aligned(32)))
 #define DRFLAC_PRIVATE static
 #include "dr/dr_flac.h"
 #define DR_MP3_NO_STDIO
 #define DR_MP3_IMPLEMENTATION
-#define DRMP3_API static __attribute__((unused))
+#define DRMP3_API static __attribute__((unused, minsize, aligned(32)))
 #define DRMP3_PRIVATE static
 #include "dr/dr_mp3.h"
 #pragma clang attribute pop
