@@ -78,6 +78,22 @@ int main(void) {
     if (bm_http_ready(h) != size - 7000 || bm_http_state(h) != 1 ||
         bm_http_take(h, out + 7000, size - 7000) != size - 7000 || bm_http_ready(h)) return 12;
     for (size_t i = 0; i < size; i++) if (out[i] != (uint8_t)i) return 13;
+    // A read may drain the entire published prefix while WinHTTP owns
+    // the following bytes. Keep that reservation stable until publication.
+    q.done = false;
+    if (!reserve_reply(&q, 9) || q.len || q.taken) return 19;
+    memcpy(q.data, "one", 3);
+    q.len = 3;
+    if (!reserve_reply(&q, 6)) return 20;
+    uint8_t *tail = q.data + q.len;
+    if (bm_http_take(h, out, 9) != 3 || memcmp(out, "one", 3)) return 21;
+    memcpy(tail, "second", 6);
+    if (bm_http_ready(h) || bm_http_take(h, out, 9) ||
+        !bm_http_pending(h, 1, 0) || tail != q.data + q.len) return 22;
+    q.len += 6;
+    if (bm_http_pending(h, 6, 0) || bm_http_take(h, out, 9) != 6 ||
+        memcmp(out, "second", 6) || bm_http_ready(h)) return 23;
+    if (!reserve_reply(&q, 1) || q.taken || q.len) return 24;
     free(out);
     free(q.data);
     puts("response: immutable headers and complete reads across compaction");

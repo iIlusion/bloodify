@@ -53,7 +53,7 @@ typedef struct {
     wchar_t *raw;  // the headers of the answer
     int32_t status;
     wchar_t why[256];
-    bool done, dropped;
+    bool done, dropped, gentle;
 } Request;
 
 static HINTERNET shared(void) {
@@ -123,6 +123,7 @@ static HINTERNET open_request(const wchar_t *method, const wchar_t *url, HINTERN
 // Reader and writer share this buffer. Reclaim a consumed prefix only
 // under pressure and only if that moves at most as much as was taken.
 static bool reserve_reply(Request *q, size_t n) {
+    if (q->taken == q->len) q->len = q->taken = 0;
     if (n <= q->room - q->len) return true;
     if (q->taken && q->taken >= q->len - q->taken) {
         q->len -= q->taken;
@@ -145,19 +146,29 @@ static bool reserve_reply(Request *q, size_t n) {
     return true;
 }
 
-static bool add_piece(Request *q, HINTERNET r, DWORD *code) {
-    uint8_t b[8192];
-    DWORD n = 0;
-    // Ask first. A read alone could wait for a full buffer.
-    if (!WinHttpQueryDataAvailable(r, &n)) { *code = GetLastError(); return false; }
-    if (!n) return false;
-    if (n > 8192) n = 8192;
-    if (!WinHttpReadData(r, b, n, &n)) { *code = GetLastError(); return false; }
-    if (!n) return false;
+static bool add_piece(Request *q, HINTERNET r, DWORD *code, DWORD *left) {
+    DWORD n = *left < 65536 ? *left : 65536;
+    if (!n) {
+        // Foreground responses must deliver even the first short fragment.
+        // Also check for EOF rather than trusting the declared length.
+        if (!WinHttpQueryDataAvailable(r, &n)) { *code = GetLastError(); return false; }
+        if (!n) return false;
+        if (n > 8192) n = 8192;
+    }
+    // Only the producer can resize, compact or reset this buffer. The reader
+    // may advance taken while WinHTTP fills the unpublished tail without a lock.
     AcquireSRWLockExclusive(&q->lock);
     bool ok = !q->dropped;
     if (ok && !reserve_reply(q, n)) { ok = false; *code = ERROR_NOT_ENOUGH_MEMORY; }
-    if (ok) { memcpy(q->data + q->len, b, n); q->len += n; }
+    uint8_t *tail = ok ? q->data + q->len : NULL;
+    ReleaseSRWLockExclusive(&q->lock);
+    if (!ok) return false;
+    if (!WinHttpReadData(r, tail, n, &n)) { *code = GetLastError(); return false; }
+    if (!n) return false;
+    if (*left) *left -= n;
+    AcquireSRWLockExclusive(&q->lock);
+    ok = !q->dropped;
+    q->len += n;
     WakeAllConditionVariable(&q->news);
     ReleaseSRWLockExclusive(&q->lock);
     return ok;
@@ -183,7 +194,14 @@ static DWORD WINAPI run_request(void *arg) {
             q->status = (int32_t)status;
             WakeAllConditionVariable(&q->news);
             ReleaseSRWLockExclusive(&q->lock);
-            while (add_piece(q, r, &code)) {}
+            DWORD left = 0;
+            if (q->gentle && status == 206) {
+                // Background ranges can arrive in whole cache pieces.
+                DWORD bytes = sizeof left;
+                if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                         NULL, &left, &bytes, NULL)) left = 0;
+            }
+            while (add_piece(q, r, &code, &left)) {}
         }
     }
     if (r) WinHttpCloseHandle(r);
@@ -214,7 +232,6 @@ static bool submit_request(Request *q) {
 // Headers are lines of "Name: value". 0 when the address can not be read.
 uint64_t bm_http_start(const uint8_t *method, size_t mn, const uint8_t *url, size_t un, const uint8_t *headers, size_t hn,
                        const uint8_t *body, size_t bn, uint32_t timeout_ms, int32_t gentle) {
-    (void)gentle; // WinHTTP has no order of importance
     Request *q = calloc(1, sizeof *q);
     if (!q) return 0;
     q->owners = 2;
@@ -231,6 +248,7 @@ uint64_t bm_http_start(const uint8_t *method, size_t mn, const uint8_t *url, siz
     if (bn && bn < MAXDWORD) q->body = malloc(bn);
     q->body_len = (DWORD)bn;
     q->timeout = timeout_ms;
+    q->gentle = gentle != 0;
     bool ok = q->method && q->url && q->headers && (!bn || q->body) && (!_wcsnicmp(q->url, L"https://", 8) || !_wcsnicmp(q->url, L"http://", 7)) && bn < MAXDWORD;
     if (ok && bn) memcpy(q->body, body, bn);
     if (ok) {
@@ -311,7 +329,6 @@ size_t bm_http_take(uint64_t h, uint8_t *out, size_t cap) {
     if (n > cap) n = cap;
     if (n) memcpy(out, q->data + q->taken, n);
     q->taken += n;
-    if (q->taken == q->len) q->len = q->taken = 0;
     ReleaseSRWLockExclusive(&q->lock);
     return n;
 }
