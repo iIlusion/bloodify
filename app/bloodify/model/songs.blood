@@ -46,11 +46,15 @@ priv fn Songs.slot(t: Songs, n: u32) -> u32 {
 }
 
 /// Keeps `s`, in place of what was known of it, and answers its number.
-pub fn Songs.put(mut t: Songs, move s: Song) -> u32 {
+pub fn Songs.put(mut t: Songs, move s: Song) -> u32 { t.store(move s, true) }
+
+priv fn Songs.store(mut t: Songs, move s: Song, replace: bool) -> u32 {
     let key = std.Hash.hash(s.uri)
     if t.at.get_cloned(key) is .Some(had) {
-        let i = t.slot(had)
-        t.all[i.to_u64()] = s
+        if replace {
+            let i = t.slot(had)
+            t.all[i.to_u64()] = s
+        }
         return had
     }
     let n = t.len().to_u32()
@@ -62,6 +66,27 @@ pub fn Songs.put(mut t: Songs, move s: Song) -> u32 {
     t.at.insert(key, n)
     t.all.push(s)
     n
+}
+
+/// A saved queue fills gaps in the library. Keep the first copy of a song
+/// and, when there is no library yet, use the array we have just read.
+fn Songs.restore(mut t: Songs, move songs: Vec<Song>) {
+    if songs.is_empty() { return }
+    if t.len() != 0 {
+        for s in move songs { let _ = t.store(move s, false) }
+        return
+    }
+    t.at.reserve(songs.len())
+    let n: u32 = 0
+    songs.retain { s =>
+        let key = std.Hash.hash(s.uri)
+        if t.at.get_cloned(key) is .Some(_) { false } else {
+            t.at.insert(key, n)
+            n += 1
+            true
+        }
+    }
+    t.all = move songs
 }
 
 /// Move a whole batch into the table, returning the stable number of each entry.

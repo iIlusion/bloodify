@@ -429,6 +429,27 @@ test "the palette keeps stable ties, late better results and the selected songs"
     if s.palette is .Some(p) { assert p.found.len() == 40 } else { assert false }
 }
 
+test "restoring a queue keeps the first saved copy unless the library already knows it" {
+    for known in [false, true] {
+        let s = State {}
+        if known { let _ = s.lib.songs.put(Song { uri: "a", name: "library" }) }
+        s.restore(Saved {
+            songs: [
+                Song { uri: "a", name: "first" }, Song { uri: "a", name: "duplicate" },
+                Song { uri: "b", name: "next" }, Song { uri: "c", name: "last" },
+                Song { uri: "b", name: "duplicate" },
+            ],
+            context: ["a", "b", "a", "c"], now: "b", place_in: 1, at_ms: 146000,
+        })
+        assert s.lib.songs.known() == 3 && s.queue.context == [0u32, 1, 0, 2]
+        assert s.lib.songs.get(0).name == (if known { "library" } else { "first" })
+        assert s.lib.songs.get(1).name == "next" && s.lib.songs.get(2).name == "last"
+        assert s.play.song == .Some(1) && s.play.at_ms == 146000
+        assert s.lib.songs.put(Song { uri: "b", name: "updated" }) == 1
+        assert s.lib.songs.get(1).name == "updated"
+    }
+}
+
 test "the first batch reuses numbers even across duplicates, then respects retired numbers" {
     let t = Songs {}
     assert t.put_all([]).is_empty()

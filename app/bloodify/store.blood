@@ -100,8 +100,7 @@ pub fn State.saved(s: State) -> Saved {
 }
 
 pub fn State.restore(mut s: State, move x: Saved) {
-    let songs = std.mem.replace(mut x.songs, [])
-    for n in move songs { if s.lib.songs.find(n.uri) is .None { let _ = s.lib.songs.put(move n) } }
+    s.lib.songs.restore(std.mem.replace(mut x.songs, []))
     let at = std.f32.clamp(x.volume.to_f32(), 0.0, 1.0)
     s.volume = if x.taper == 0 { place_of_loudness(at * at) } else { at }
     for o in x.sorts { if o.by < COLS.len() { s.sorts.insert(o.list.clone(), Sorted { by: COLS[o.by], down: o.down }) } }
