@@ -233,6 +233,9 @@ priv fn Deck.hush(mut d: Deck, ring: std.sync.Mutex<Ring>) needs { sound.Mac } {
 priv fn Deck.ask(mut d: Deck, uri: str, errands: std.sync.Channel<ToLibrary>, first: bool = false) {
     if uri.starts_with("file:") || d.parked.any({ p => p.uri == uri }) { return }
     if !d.asked.contains(uri) {
+        // While skipping, a new open still waits for CALM. A request already
+        // sent for a hover or the next song can move to the front right away.
+        if first && d.calm_at != 0 { return }
         d.asked.push(uri.clone())
         let _ = errands.try_send(.Errand(.Open(uri.clone())))
     }
@@ -370,7 +373,7 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
             d.base = from_ms * 441 / 10
             if !song.is_empty() || uri.starts_with("file:") { d.begin(w, song, ring, told) } else {
                 d.want = .Some(w)
-                if d.calm_at == 0 { d.ask(uri, errands, ticket != 0) }
+                d.ask(uri, errands, ticket != 0)
                 if std.os.target() is .Windows && !paused && !d.silent {
                     d.connect() ?? {}
                     if d.speaker is .Some(s) { s.prepare() }

@@ -370,6 +370,27 @@ test "a click promotes a pending open only once and leaves the following songs q
     }
 }
 
+test "skip can promote an existing open before the delay for new song requests" {
+    provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
+        let b = bench()
+        let d = Desk { config: librespot.Config {} }
+        b.say(.Play { ticket: 1, uri: "first", from_ms: 0, paused: false })
+        b.say(.Ready { ticket: 2, uri: "queued" })
+        d.receive(b.errands)
+        b.say(.Play { ticket: 3, uri: "queued", from_ms: 0, paused: false })
+        b.say(.Ready { ticket: 4, uri: "later" })
+        assert b.deck.calm_at != 0
+        assert b.errands.len() == 1
+        d.receive(b.errands)
+        assert d.pick() is .Some(.Errand(.Open(u))) && u == "queued"
+        assert d.pick() is .Some(.Errand(.Open(u))) && u == "first"
+        assert d.pick().is_none()
+        b.say(.Play { ticket: 5, uri: "new", from_ms: 0, paused: false })
+        assert b.errands.len() == 0
+        b.end()
+    }
+}
+
 test "whoever skips fast asks Spotify only for the song they stop at, and the one after it" {
     provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
         let b = bench()
@@ -382,12 +403,18 @@ test "whoever skips fast asks Spotify only for the song they stop at, and the on
             b.say(.Ready { ticket: i * 2 + 1, uri: "spotify:track:s${i + 1}" })
             b.run(20)
         }
-        assert b.errands.len() == 2 && b.deck.nap() <= CALM
+        // s2 was already requested. It gets a priority message, not a second open.
+        assert b.errands.len() == 3 && b.deck.nap() <= CALM
         std.sys.Clock.sleep(std.time.millis(370))
         b.run(10)
         let asked: Vec<str> = []
-        while std.Result.ok(b.errands.try_recv()) is .Some(m) { if m is .Errand(.Open(u)) { asked.push(u.clone()) } }
+        let promoted: Vec<str> = []
+        while std.Result.ok(b.errands.try_recv()) is .Some(m) {
+            if m is .Errand(.Open(u)) { asked.push(u.clone()) }
+            if m is .First(u) { promoted.push(u.clone()) }
+        }
         assert asked == ["spotify:track:s1", "spotify:track:s2", "spotify:track:s8", "spotify:track:s9"]
+        assert promoted == ["spotify:track:s2", "spotify:track:s8"]
         b.end()
     }
 }
