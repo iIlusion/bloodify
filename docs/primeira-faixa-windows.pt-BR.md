@@ -12,7 +12,65 @@ A comparação usa a [versão 0.3.4](https://github.com/iIlusion/bloodify/releas
 | Abrir o programa e tocar MP3 ou FLAC local | 814,1 ms | 834,4 ms |
 | RAM privada tocando com a fila local de 2.048 entradas aberta | 11,59 MiB | 11,28 MiB |
 
-Os valores são medianas dos cenários indicados. Os três primeiros tempos partem do comando do player, e o quarto inclui a abertura do programa. A rede foi simulada. Para o teste com o serviço real, veja [como medir a abertura no próprio PC](#medir-a-abertura-normal-no-próprio-pc).
+Os valores são medianas dos cenários indicados. Os três primeiros tempos partem do comando do player, e o quarto inclui a abertura do programa. A rede foi simulada. Veja também o [teste com o Spotify Soloist](#teste-com-o-spotify-soloist) e [como medir a abertura no próprio PC](#medir-a-abertura-normal-no-próprio-pc).
+
+## Teste com o Spotify Soloist
+
+**A espera variou bastante na sessão real.** A 0.3.5 instalada chegou à faixa solicitada nas oito aberturas válidas. Nas seis aberturas com os sinais já reproduzidos, o áudio começou entre 1,21 e 2,86 s após o último comando. Os 188 ms da simulação acima medem o player interno. [Com Soloist ativo, o Bloodify deixa a preparação da faixa do Spotify para o auxiliar](../app/bloodify/on.blood#L990-L997).
+
+Usei Windows, Ethernet e os sinais de calibração [Pink Noise Testsignal](https://open.spotify.com/track/2QVzXwRHpTpbF5U48WLnak) e [Pink Noise Testing Signal](https://open.spotify.com/track/2eAXZ8235NZsZVLNqdwzrJ). Cada teste abriu um processo novo. O primeiro comando veio cerca de 50 ms depois de os controles da janela ficarem disponíveis. No teste de troca rápida, Avançar veio entre 80 e 85 ms depois de Play. Medi a saída do Bloodify por processo, sem gravar áudio.
+
+### Primeiras aberturas da 0.3.5 instalada
+
+Os três tempos abaixo estão em segundos. A última coluna indica o início da primeira sequência de pelo menos 700 ms de leituras positivas, sem intervalos de coleta acima de 150 ms.
+
+| Ação | Abertura até o comando | Comando até o primeiro sinal | Comando até o sinal contínuo |
+| --- | ---: | ---: | ---: |
+| Retomar em 2:26, primeira tentativa | 0,71 | 2,15 | 3,65 |
+| Retomar em 2:26, repetição | 0,79 | 1,26 | 1,26 |
+| Avançar para o segundo sinal, primeira tentativa | 0,77 | 2,21 | 2,21 |
+| Avançar, repetição | 0,77 | 1,47 | 1,47 |
+| Play e Avançar, ambos já reproduzidos | 1,02 | 1,32 | 1,32 |
+
+Na primeira retomada houve 14 leituras consecutivas de silêncio entre dois trechos com sinal. A pausa no som não se repetiu nas demais aberturas válidas dos executáveis publicados. O cache normal do Soloist cresceu nas primeiras tentativas e manteve o tamanho nas repetições. Uma tentativa extra de retomada foi descartada porque o medidor acompanhou um processo temporário do auxiliar. Repeti a tentativa verificando os processos que o substituem.
+
+### Comparação com o cache preenchido
+
+Usei a 0.3.4 portátil e a 0.3.5 instalada, conferidas contra os respectivos ZIPs publicados. Alternei a ordem das versões entre os cenários. Cada célula contém uma medição do último comando até o áudio contínuo.
+
+| Ação | 0.3.4 | 0.3.5 |
+| --- | ---: | ---: |
+| Retomar em 2:26 | 1,30 s | 1,39 s |
+| Avançar diretamente | 1,72 s | 1,21 s |
+| Play e Avançar logo depois | 1,23 s | 2,86 s |
+
+As duas versões acertaram a faixa e a pausa nos três pares. Uma amostra por versão em cada cenário e a variação entre repetições impedem concluir que o Soloist ficou mais rápido.
+
+### Como a retomada chega à posição salva
+
+Fiz outras quatro aberturas com uma cópia de diagnóstico da 0.3.5, a mesma sessão e um cache separado, inicialmente vazio. Ao retomar em 2:26, o primeiro sinal apareceu em 1,55 s com o cache vazio e em 1,18 s com o cache preenchido. Nas duas, o Soloist informou que estava tocando perto de 0:00. [O Bloodify pediu o salto ao receber essa informação](../app/bloodify/solo.blood#L214-L223). O auxiliar confirmou 2:26 depois de mais 206 e 225 ms. Uma leitura positiva por si só não confirma que a posição pedida já chegou.
+
+Na troca rápida, a segunda faixa começou em 1,54 s na primeira vez e 1,82 s na repetição. Nesta última, o medidor passou até 259 ms sem coletar dados. Todas as 46 leituras após o primeiro sinal foram positivas, mas só a partir de 3,28 s houve amostras suficientemente próximas para confirmar a sequência de 700 ms. As quatro aberturas terminaram na faixa certa e com pausa confirmada.
+
+### Posição salva depois de dez saltos locais
+
+Com um FLAC de três minutos e fila de 2.048 entradas, o teste envia oito setas para a direita e duas para a esquerda. Cada comando move a posição em cinco segundos. O saldo esperado é de 30 s, além do tempo tocando. Uma cópia de teste registrou as ordens que chegaram ao player.
+
+| Entrada controlada no teste | Saltos recebidos | Posição final na fila | Diferença frente à previsão de dez saltos |
+| --- | ---: | ---: | ---: |
+| Setas sem modificador | 10 | 1ª | −0,34 s |
+| Shift e setas | 0 | 1ª | −29,88 s |
+| Ctrl e setas | 0 | 7ª | −40,14 s |
+
+Os dois últimos casos reproduziram, com menos de 30 ms de diferença, os desvios de −29,85 e −40,11 s da série anterior. O teste antigo não registrava as ordens recebidas nem a faixa final nessas duas execuções. A causa histórica permanece incerta. Com as teclas normais, o teste longo na cópia de diagnóstico registrou os dez saltos e um desvio de −345 ms. Na cópia instalada, o desvio foi de +523 ms.
+
+Outro ensaio terminou 6,13 s adiante da previsão enquanto o processo levava 6,56 s para sair. Para isolar a causa, esperei 6,5 s antes de enviar Fechar. Com o procedimento anterior o áudio continuou em 65 de 65 leituras e o desvio chegou a +6,53 s. Depois que o teste passou a confirmar a pausa antes de fechar, as 61 leituras no mesmo intervalo ficaram silenciosas e o desvio foi de −406 ms. Na repetição com a versão instalada, ficou em −395 ms. A tolerância continua em 2 s.
+
+Em um ensaio de cada versão, a verificação feita 540 ms após o primeiro salto falhou. A mensagem antiga reunia em um único erro uma janela sem resposta, a ausência de sessão de áudio e uma leitura com nível zero. Os dois ensaios registraram o comando e zero quadros perdidos. Em uma nova execução da 0.3.5 com o diagnóstico separado, o medidor registrou um zero seguido de três leituras positivas. O arquivo tinha sinal no trecho e a fila do dispositivo manteve pelo menos 20 ms de áudio nas 295 verificações durante a reprodução estável. A causa desse zero permanece incerta.
+
+Em um teste da 0.3.5 com coleta mais frequente, as 1.029 leituras de reprodução tiveram sinal. Em outros quatro testes com e sem o primeiro salto, as duas versões mantiveram sinal nas 3.582 leituras.
+
+Comparei mais dois pares com rolagem e dez saltos por abertura, invertendo a ordem das versões. A posição ficou 443 e 416 ms atrás da previsão na 0.3.4 e 424 e 401 ms na 0.3.5. Houve sinal nas 239 leituras de reprodução, com a janela aberta, durante a rolagem e com a janela minimizada. No segundo par, o medidor já separava nível zero de sessão ausente durante a pausa. As 21 leituras de pausa foram de nível zero com sessão presente. Nenhum dos quatro testes perdeu quadros.
 
 ## Por que a espera aparecia
 
@@ -357,6 +415,10 @@ $config = @('--panel', 'queue', '--tracks', '2048', '--scroll', '--probe-padding
 
 Adicione `--covers` nas duas chamadas para usar uma capa embutida ou `--seek` para incluir dez saltos. O [script](../scripts/benchmark-windows.py) abre o app com dados temporários, toca áudio e grava arquivos JSON em `out/bench`. Ele mede a sessão real do Windows. A simulação da rede, o medidor de blocos silenciosos e a automação em outra área de trabalho foram usados separadamente nos ensaios de desenvolvimento.
 
+Com `--seek`, deixe as teclas modificadoras soltas. O teste confirma uma segunda pausa após a retomada, registra o tempo até a saída e verifica a faixa salva. Com `--build-copy` ou `--build-at`, a cópia de teste também conta as ordens de salto e de reprodução. Se a faixa tiver mudado ou a contagem estiver incorreta, a medição falha antes de interpretar a diferença como desvio de tempo.
+
+Cada fase com áudio registra em `missing_session` as leituras em que o Windows não encontrou a sessão. Uma sessão ausente não confirma silêncio durante a pausa. Quando falta sinal na verificação após um salto, `seek_failure` guarda o número do salto, a leitura original e três leituras adicionais. O teste continua marcado como falha mesmo que o sinal volte. Para verificar os medidores no Windows sem abrir o player, execute `& $py -m unittest discover -s scripts -p 'test_windows*.py'`.
+
 Os testes de regressão do player, da fila, da janela, das respostas de rede e dos decodificadores fazem parte do código.
 
 ```powershell
@@ -370,6 +432,8 @@ O [medidor de primeiro som](../scripts/first-sound-windows.py) observa o aplicat
 ```powershell
 & $py scripts\first-sound-windows.py
 ```
+
+Para medir também o começo de uma sequência de 700 ms de sinal, use `& $py scripts\first-sound-windows.py --steady-ms 700`. Em `process_to_steady_signal_ms`, o medidor informa quando essa sequência começou. Um zero, uma sessão ausente ou um intervalo acima de 150 ms entre leituras reinicia a contagem. Se só houver um pico curto antes de fechar ou esgotar o prazo, o primeiro sinal fica registrado e o campo adicional fica nulo.
 
 O Windows permite escolher uma saída diferente para cada aplicativo. Os dois scripts usam [windows_audio.py](../scripts/windows_audio.py) para localizar o processo do Bloodify. Mantenha os três arquivos na mesma pasta. O medidor verifica primeiro a saída padrão. Se não encontrar sinal do processo ali, procura nas outras saídas ativas. Ele preserva as leituras de silêncio e volta a procurar a sessão se ela mudar durante o teste.
 

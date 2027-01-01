@@ -31,6 +31,8 @@ APP = "com.awesamarth.bloodify"
 TEST = "com.awesamarth.testperf"
 STATS = b"Bloodify-audio %llu %llu"
 PADDING = b"Bloodify-padding %llu %llu %u"
+SEEK_STATS = b"Bloodify-seeks "
+ARROWS = "RRLRRRLRRR"
 K = ct.WinDLL("kernel32", use_last_error=True)
 U = ct.WinDLL("user32", use_last_error=True)
 P = ct.WinDLL("psapi", use_last_error=True)
@@ -141,7 +143,25 @@ def instrument_padding(data):
     """ + before)
 
 
-def build_copy(revision, scroll=False, padding=False):
+def instrument_seeks(data):
+    """Count playback orders in the disposable guest build, outside the audio thread."""
+    turns = b"let turns: u64 = 0"
+    dispatch = b"s.for_solo(solo, mut l.solo_nth)"
+    leave = b"if !on_ {"
+    if any(data.count(key) != 1 for key in (turns, dispatch, leave)):
+        raise RuntimeError("Check player order dispatch before measuring seeks in this revision.")
+    data = data.replace(turns, turns + b"\n    let probe_seeks: u64 = 0\n    let probe_plays: u64 = 0")
+    data = data.replace(dispatch, b"""if s.guest {
+            for o in s.orders {
+                if o is .Seek(_) { probe_seeks += 1 }
+                if o is .Play { .. } { probe_plays += 1 }
+            }
+        }
+        """ + dispatch)
+    return data.replace(leave, leave + b'\n            std.sys.Stdio.eprintln("Bloodify-seeks $probe_seeks $probe_plays")')
+
+
+def build_copy(revision, scroll=False, padding=False, seek=False):
     # By default we only print existing counters at shutdown.
     ensure_free(TEST)
     with tempfile.TemporaryDirectory(dir=OUT) as temp:
@@ -151,6 +171,8 @@ def build_copy(revision, scroll=False, padding=False):
                 if data.count(APP.encode()) != 1:
                     raise RuntimeError("Check the instance name before building the test copy.")
                 data = data.replace(APP.encode(), TEST.encode())
+            if seek and rel == "app/bloodify/main.blood":
+                data = instrument_seeks(data)
             if scroll and rel == "app/bloodify/covers.blood":
                 # Count registered images, including the transient peak before eviction.
                 fields = b"pub linear struct Covers {"
@@ -203,7 +225,8 @@ def build_copy(revision, scroll=False, padding=False):
                         "-File", "app/bloodify/build.ps1"], cwd=src, check=True,
                        stdout=sys.stdout, stderr=sys.stderr)
         name = "baseline" if revision else "Bloodify"
-        dest = OUT / (name + ("-scroll" if scroll else "") + ("-padding" if padding else ""))
+        dest = OUT / (name + ("-scroll" if scroll else "") + ("-padding" if padding else "")
+                      + ("-seek" if seek else ""))
         ensure_free(TEST)
         shutil.copytree(src / "out/Bloodify", dest, dirs_exist_ok=True)
     return dest / "Bloodify.exe"
@@ -349,7 +372,7 @@ def sample(proc, hwnd, home, phase, seconds, interval, audio=None):
         row = counters(handle)
         row["minimized"] = bool(U.IsIconic(hwnd))
         row["focused"] = U.GetForegroundWindow() == hwnd
-        row["signal"] = (audio.read() or 0) if audio else 0
+        row["signal"] = audio.read() if audio else 0
         rows.append(row)
         dt = row["t"] - rows[0]["t"]
         if dt >= seconds:
@@ -371,7 +394,8 @@ def sample(proc, hwnd, home, phase, seconds, interval, audio=None):
         return (rows[-1][key] - rows[0][key]) / dt
 
     metrics = dict(phase=phase, seconds=round(dt, 3), samples=len(rows),
-                   signal=sum(r["signal"] > 0 for r in rows),
+                   signal=sum(r["signal"] is not None and r["signal"] > 0 for r in rows),
+                   missing_session=sum(r["signal"] is None for r in rows),
                    minimized=sum(r["minimized"] for r in rows),
                    focused=sum(r["focused"] for r in rows),
                    start_ms=initial, stop_ms=position(home),
@@ -415,23 +439,75 @@ def await_audio(proc):
     raise RuntimeError("No audio on the test process's WASAPI session.")
 
 
-def jumps(proc, hwnd, audio):
+def jumps(proc, hwnd, audio, data):
     handle = w.HANDLE(proc._handle)
     readings = []
     # Ten five-second jumps, net +30 s. Measure the entire process here.
-    for direction in "RRLRRRLRRR":
+    for step, direction in enumerate(ARROWS, 1):
         before = counters(handle)
         send(hwnd, "right" if direction == "R" else "left")
         time.sleep(0.54)
-        if proc.poll() is not None or U.IsHungAppWindow(hwnd) or not audio.read():
-            raise RuntimeError("No signal or no response after a seek.")
+        if proc.poll() is not None:
+            raise RuntimeError(f"Player exited after seek {step}.")
+        if U.IsHungAppWindow(hwnd):
+            raise RuntimeError(f"Window stopped responding after seek {step}.")
+        peak = audio.read()
+        if not peak:
+            # Preserve the failed sample and distinguish it from a lost route.
+            # Take three diagnostic readings before closing a failed run.
+            levels = [peak]
+            for _ in range(3):
+                time.sleep(0.04)
+                levels.append(audio.read())
+            data["seek_failure"] = dict(step=step, signal=[
+                None if level is None else bool(level) for level in levels
+            ])
+            reason = "Missing audio session" if peak is None else "Silent sample"
+            raise RuntimeError(f"{reason} after seek {step}.")
         readings.append(round((counters(handle)["cycles"] - before["cycles"]) / 1e6, 3))
         time.sleep(0.12)
     return readings
 
 
+def verify_seeks(data):
+    """Only interpret position drift when the expected commands and track match."""
+    if data["same_track"] is None:
+        raise RuntimeError("Cannot verify the track saved at exit.")
+    if not data["same_track"]:
+        raise RuntimeError("Track changed during the seek test. Check the queue and Ctrl+Arrow.")
+    if data["seek_probe"] and (data.get("seek_orders") != len(ARROWS) or data.get("play_orders") != 1):
+        raise RuntimeError("Unexpected seek or play count. Check modifier keys and playback commands.")
+    data["drift_ms"] = data["last_ms"] - data["expected_ms"]
+    if abs(data["drift_ms"]) > 2000:
+        raise RuntimeError("Seek drift exceeds two seconds. Check track duration and the saved position.")
+
+
+def pause_before_close(proc, hwnd, audio):
+    # A close request can take seconds to reach the player. Stop the playback
+    # clock explicitly so the saved position and our estimate have the same end.
+    started = time.perf_counter()
+    send(hwnd, "toggle")
+    time.sleep(0.2)
+    silent_since = None
+    while proc.poll() is None and not U.IsHungAppWindow(hwnd):
+        peak = audio.read()
+        now = time.perf_counter()
+        if now - started > 4:
+            break
+        if peak != 0:  # No session (None) is not a reading of silence.
+            silent_since = None
+        elif silent_since is None:
+            silent_since = now
+        elif now - silent_since >= 0.2:
+            return round((now - started) * 1000)
+        time.sleep(0.05)
+    raise RuntimeError("Could not confirm the final pause after resuming.")
+
+
 def run(exe, folder, args, data):
     home = seed(folder, args.audio, args)
+    if args.seek:
+        first = json.loads((home / "state.json").read_bytes())["now"]
     setup = subprocess.STARTUPINFO()
     setup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     setup.wShowWindow = 1 if args.foreground else 4
@@ -461,6 +537,8 @@ def run(exe, folder, args, data):
             data["phases"].append(row)
             if name == "paused" and row["signal"]:
                 raise RuntimeError("Signal detected while paused.")
+            if name == "paused" and row["missing_session"]:
+                raise RuntimeError("Cannot confirm silence without an audio session.")
             if audio and name != "paused" and row["signal"] < 0.95 * row["samples"]:
                 raise RuntimeError("Too many silent samples during " + name)
             if row["minimized"] != (row["samples"] if hidden else 0):
@@ -490,7 +568,7 @@ def run(exe, folder, args, data):
             time.sleep(1)
         if args.seek:
             time.sleep(args.warm)
-            data["jumps_Mcycles"] = jumps(proc, hwnd, audio)
+            data["jumps_Mcycles"] = jumps(proc, hwnd, audio, data)
         steady("playing")
         if args.scroll:
             measure("scrolling", args.seconds, audio)
@@ -518,7 +596,7 @@ def run(exe, folder, args, data):
         paused = time.perf_counter()
         send(hwnd, "toggle")
         time.sleep(1)
-        if U.IsIconic(hwnd) or audio.read():
+        if U.IsIconic(hwnd) or audio.read() != 0:
             raise RuntimeError("Restore or pause failed.")
         if args.pause_seconds:
             measure("paused", args.pause_seconds, audio)
@@ -527,9 +605,14 @@ def run(exe, folder, args, data):
         await_audio(proc)
         data["resumed"] = True
         if args.seek:
-            elapsed = paused - started + time.perf_counter() - resumed
-            data["expected_ms"] = 30000 + round(elapsed * 1000)
+            after_resume = time.perf_counter() - resumed
+            data["final_pause_confirmed_ms"] = pause_before_close(proc, hwnd, audio)
+            data["resume_signal_ms"] = round(after_resume * 1000)
+            elapsed = paused - started + after_resume
+            net_ms = 5000 * (ARROWS.count("R") - ARROWS.count("L"))
+            data["expected_ms"] = net_ms + round(elapsed * 1000)
     finally:
+        closing = time.perf_counter()
         if hwnd and proc.poll() is None:
             U.PostMessageW(hwnd, 0x10, 0, 0)
         try:
@@ -538,7 +621,20 @@ def run(exe, folder, args, data):
             proc.kill()
             proc.wait()
             raise
+        if args.seek:
+            data["close_to_exit_ms"] = round((time.perf_counter() - closing) * 1000)
         data["last_ms"] = position(home)
+        if args.seek:
+            try:
+                saved = json.loads((home / "state.json").read_bytes())
+                data["same_track"] = saved["now"] == first
+                data["final_index"] = saved.get("place_in")
+            except (ValueError, KeyError, TypeError, OSError):
+                data["same_track"] = None
+            if data["seek_probe"]:
+                counts = re.search(SEEK_STATS + rb"(\d+) (\d+)", diagnostics.read_bytes())
+                if counts:
+                    data["seek_orders"], data["play_orders"] = map(int, counts.groups())
         if data["stage_check"]:
             data.update(stage_summary(diagnostics.read_bytes(), hide_tick, restore_tick))
         if data["padding_check"]:
@@ -581,9 +677,7 @@ def run(exe, folder, args, data):
     if data["buffer_check"] and (data.get("underruns") != 0 or data.get("missing_frames") != 0):
         raise RuntimeError("The audio buffer ran dry or its counters were missing.")
     if args.seek:
-        data["drift_ms"] = data["last_ms"] - data["expected_ms"]
-        if abs(data["drift_ms"]) > 2000:
-            raise RuntimeError("Seek drift exceeds two seconds. Check track duration and the saved position.")
+        verify_seeks(data)
 
 
 def main():
@@ -654,7 +748,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     U.SetProcessDPIAware()
     building = args.build_copy or args.build_at is not None
-    exe = (build_copy(args.build_at, args.scroll, args.probe_padding) if building
+    exe = (build_copy(args.build_at, args.scroll, args.probe_padding, args.seek) if building
            else args.exe.resolve(strict=True))
     binary = exe.read_bytes()
     names = [name for name in (APP, TEST) if name.encode("utf-16le") in binary]
@@ -665,6 +759,9 @@ def main():
     if args.probe_padding and not padding_check:
         parser.error("Use --build-copy --probe-padding or supply a copy built with that option.")
     buffer_check = STATS in binary
+    seek_probe = args.seek and SEEK_STATS in binary
+    if building and args.seek and not seek_probe:
+        raise RuntimeError("The test build is missing the seek probe.")
     has_stage_probe = b"Bloodify-stage " in binary
     if building and args.probe_padding and not has_stage_probe:
         raise RuntimeError("The test build is missing the video probe.")
@@ -682,7 +779,8 @@ def main():
     report = OUT / ("metrics-" + stamp + ".json")
     data = dict(utc=stamp, exe_bytes=exe.stat().st_size, exe_sha256=digest,
                 format=args.audio.suffix.lower(), panel=args.panel, acoustic=args.acoustic,
-                tracks=args.tracks, seek=args.seek, covers=args.covers, play_minimized=args.play_minimized,
+                tracks=args.tracks, seek=args.seek, seek_probe=seek_probe,
+                covers=args.covers, play_minimized=args.play_minimized,
                 album_size=args.album_size, cover_sources=min(len(args.examples) + 1, math.ceil(args.tracks / args.album_size)),
                 visual=args.visual or args.hide_stage, hide_stage=args.hide_stage,
                 buffer_check=buffer_check, padding_check=padding_check, stage_check=stage_check,
