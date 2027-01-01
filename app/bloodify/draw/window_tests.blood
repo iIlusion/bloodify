@@ -1557,6 +1557,32 @@ priv fn Rig.walk(mut r: Rig, look: Look, x0: f32, x1: f32, y: f32) {
     r.turn(look, .Move { x: x1, y })
 }
 
+test "showing the row buttons keeps the title and time in place" {
+    let look = a_look()
+    defer look.close()
+    for width in [1180.0f32, 1280.0, 1720.0] {
+        let r = rig(look)
+        r.s.right = .Queue
+        r.s.w = width
+        r.turn(look, .Resize { width, height: 820.0 })
+        r.w.invalidate()
+        r.turn(look, .Move { x: 10.0, y: 10.0 })
+        let i = unliked_row(r.s)
+        let row = ui.key("window").child("all").child("up").child("main").child("page").child("song").index(i).child("r")
+        let title = row.child("w").child("t")
+        let time = row.child("l")
+        let name = r.w.rect_of(title)
+        let duration = r.w.rect_of(time)
+        assert name is .Some(_) && duration is .Some(_)
+        assert r.w.rect_of(row.child("h").child("b")) is .None
+        r.turn(look, .Move { x: r.s.side_w() + 140.0, y: y_of(r.s, i) - 8.0 })
+        assert r.w.rect_of(row.child("h").child("b")) is .Some(_)
+        assert r.w.rect_of(title) == name && r.w.rect_of(time) == duration
+        r.turn(look, .Move { x: 10.0, y: 10.0 })
+        assert r.w.rect_of(title) == name && r.w.rect_of(time) == duration
+    }
+}
+
 test "from a row's title the pointer reaches the heart and likes the song" {
     let look = a_look()
     defer look.close()

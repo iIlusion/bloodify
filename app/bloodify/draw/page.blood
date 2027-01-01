@@ -372,6 +372,11 @@ fn State.open_list_is_album(s: State) -> bool { if s.place is .List(u) { sort_of
 /// Whether the page tells when songs were added.
 fn State.dated(s: State) -> bool { if s.open_list() is .Some(l) && l.rows.len() > 0 { l.rows[0].added_ms > 0 } else { false } }
 
+fn draw_song_byline(mut v: ui.View<Msg>, song: Song, rolling: bool, dead: bool) {
+    // While the page rolls a row stays one line of text.
+    if !rolling && !dead { artists(mut v, "a", song, type_of(14.0, REGULAR, DIM), 0.0) } else { line(mut v, "a", if dead { song.blocked } else { song.by }, .Fill, type_of(14.0, REGULAR, if dead { FAINT } else { DIM })) }
+}
+
 fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
     let (n, mark, added): (u32, str, i64) = if s.place is .Search { (s.found.songs[i], "s$i", 0) } else if s.row(i) is .Some(r) { (r.song, r.mark.clone(), r.added_ms) } else { return }
     let song = s.lib.songs.get(n)
@@ -386,7 +391,9 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
     let tight = w < 520.0
     v.row_at("song", i, ui.Box { h: px(ROW), pad: ui.Insets.xy(if tight { 8.0 } else { 20.0 }, 1.0) }) { v =>
         let st = v.style(ui.Style { radius: 8.0, bg: .Some(if chosen { white(0.13) } else if hot { white(0.06) } else { ui.Color.clear() }) })
-        v.row("r", ui.Box { h: .Fill, gap: 14.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { v =>
+        // The space for More becomes right padding until the pointer enters the row.
+        let right = if tight || hot { 12.0 } else { 12.0 + 14.0 + 26.0 }
+        v.row("r", ui.Box { h: .Fill, gap: 14.0, align: .Center, pad: ui.Insets { left: 12.0, right, top: 0.0, bottom: 0.0 }, style: st }) { v =>
             // For VoiceOver a row is one thing, which plays the song; its words by themselves would be six.
             v.decorative()
             v.stack("n", ui.Box { w: px(number), h: px(30.0) }) { v =>
@@ -402,25 +409,27 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
             if !album { cover(mut v, look, "c", song.cover, song.album, 44.0, 4.0) }
             v.col("w", ui.Box { gap: 0.0 }) { v =>
                 line(mut v, "t", song.name, .Fill, type_of(16.0, REGULAR, if dead { FAINT } else if playing { BRIGHT } else { TEXT }))
-                v.row("b", ui.Box { gap: 6.0, align: .Center }) { v =>
-                    if song.explicit {
+                if song.explicit {
+                    v.row("b", ui.Box { gap: 6.0, align: .Center }) { v =>
                         v.col("e", ui.Box { w: px(16.0), h: px(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 3.0, bg: .Some(white(if dead { 0.08 } else { 0.18 })) }) }) { v => v.text("e", "E", v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(10.0, BOLD, .Center) })) }
+                        draw_song_byline(mut v, song, s.rolling, dead)
                     }
-                    // While the page rolls a row stays one line of text.
-                    if !s.rolling && !dead { artists(mut v, "a", song, type_of(14.0, REGULAR, DIM), 0.0) } else { line(mut v, "a", if dead { song.blocked } else { song.by }, .Fill, type_of(14.0, REGULAR, if dead { FAINT } else { DIM })) }
-                }
+                } else { draw_song_byline(mut v, song, s.rolling, dead) }
             }
             if wide { v.row("al", ui.Box { w: px(w * 0.26) }) { v => words_button(mut v, "a", song.album, type_of(14.5, REGULAR, DIM), .Go(.List(song.album_uri.clone()))) } }
             if wide && added > 0 { line(mut v, "d", ago(added, s.today_ms), px(108.0), type_of(14.0, REGULAR, FAINT)) }
-            if tight {} else if hot && !song.is_local() { plus(mut v, look, s, "add", "Add to playlist", 32.0, 18.0, .Adder { songs: [n], x: s.side_w() + w - 260.0, y: s.page().top_of_row(i) - s.off() + 40.0 }) } else { v.spacer("add", px(32.0), px(1.0)) }
             let on = s.lib.liked.contains(n)
             if on || hot {
+                if !tight {
+                    if hot && !song.is_local() { plus(mut v, look, s, "add", "Add to playlist", 32.0, 18.0, .Adder { songs: [n], x: s.side_w() + w - 260.0, y: s.page().top_of_row(i) - s.off() + 40.0 }) } else { v.spacer("add", px(32.0), px(1.0)) }
+                }
                 heart(mut v, look, s, "h", on, 34.0, 17.0, .Like(n))
             } else {
-                v.spacer("h", px(34.0), px(1.0))
+                // Both buttons are hidden. Include the gap between them only where both fit.
+                v.spacer("h", px(if tight { 34.0 } else { 32.0 + 14.0 + 34.0 }), px(1.0))
             }
             v.text_box("l", clock(song.ms), px(if tight { 40.0 } else { 56.0 }), px(20.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(14.0, DIGITS, .Right) }))
-            if tight {} else if hot { icon(mut v, s.way(), "m", "ellipsis", "More", 26.0, 14.0, DIM, .RightClick { on: .Row(i), x: s.side_w() + w - 60.0, y: s.page().top_of_row(i) - s.off() + 40.0 }) } else { v.spacer("m", px(26.0), px(1.0)) }
+            if !tight && hot { icon(mut v, s.way(), "m", "ellipsis", "More", 26.0, 14.0, DIM, .RightClick { on: .Row(i), x: s.side_w() + w - 60.0, y: s.page().top_of_row(i) - s.off() + 40.0 }) }
         }
     }
 }
