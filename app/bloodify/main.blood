@@ -210,6 +210,7 @@ priv fn window_loop(
     let dressed = false
     let turns: u64 = 0
     let next_glide: u64 = 0
+    let next_spin: u64 = 0
     let script: u64 = 0
     let slot = ui.ExternalSlot { raw: 1 }
     let sheet: Vec<u8> = []
@@ -310,7 +311,20 @@ priv fn window_loop(
                 r.wake_now()
             }
         } else { next_glide = 0 }
-        if std.os.target() is .Windows { r.set_idle_wait_ms(wait) }
+        if std.os.target() is .Windows {
+            r.set_idle_wait_ms(wait)
+            // Only the loading arc is moving. Unlike a sleep, the host wait
+            // ends on input, a window message or a wake from the player.
+            let interval = if s.play.loading && dressed && !bare && !scripted && !moving && !fading && live == 0 {
+                s.spinner_ns(MacAny.visible())
+            } else { 0 }
+            if interval == 0 { next_spin = 0 } else {
+                if t + 1_000_000 < next_spin && next_spin <= t + interval {
+                    ui.WindowHost.wait((next_spin - t) / 1_000_000)
+                }
+                next_spin = std.sys.Clock.now() + interval
+            }
+        }
         // The first round doesn't wait: the window is dressed after it.
         if turns < 3 { r.wake_now() }
         let on_ = r.next(
@@ -645,6 +659,14 @@ priv fn State.line_of_mac(s: State, bare: bool) -> i32 needs { MacWindow } {
     let y = MacWindow.pointer_up() / s.zoom.to_f64()
     (if s.play.held is .Some(_) || y > 74.0 && y < 98.0 { 0 } else { 1 }) + (if s.w >= 1200.0 { 2 } else { 0 })
 }
+/// Space the Windows spinner frames further apart after interaction stops.
+/// Let the host set the pace during a drag, a seek or a visual.
+fn State.spinner_ns(s: State, visible: i32) -> u64 {
+    if visible == 0 || !s.play.loading || s.minimized || s.stage || s.grabbed != 0 ||
+        s.play.held is .Some(_) || s.drag is .Some(d) && d.live { return 0 }
+    if visible == 1 { 32_000_000 } else { 62_000_000 }
+}
+
 /// How often the song's place is drawn anew where no layer does it, in ms; 0 for never.
 fn State.tick_ms(s: State, under: bool, visible: i32 = 1) -> i64 {
     if visible == 0 || !s.play.on || s.play.loading { return 0 }

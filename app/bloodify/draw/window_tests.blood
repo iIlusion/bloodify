@@ -1073,6 +1073,25 @@ test "no trouble names a Mac on Windows" {
     for t in said { assert !t.contains("Mac") && !t.contains("mac") && !t.contains("Keychain") }
 }
 
+test "the loading arc leaves active interaction and visuals to the window" {
+    let s = State {}
+    assert s.spinner_ns(1) == 0
+    s.play.loading = true
+    assert s.spinner_ns(1) == 32_000_000 && s.spinner_ns(2) == 62_000_000
+    assert s.spinner_ns(0) == 0
+    s.minimized = true
+    assert s.spinner_ns(1) == 0
+    s.minimized = false
+    s.grabbed = 1
+    assert s.spinner_ns(2) == 0
+    s.grabbed = 0
+    s.play.held = .Some(0.5)
+    assert s.spinner_ns(1) == 0
+    s.play.held = .None
+    s.stage = true
+    assert s.spinner_ns(2) == 0
+}
+
 test "the clock ticks only where it is seen" {
     let s = State {}
     assert s.tick_ms(false) == 0

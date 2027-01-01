@@ -100,6 +100,36 @@ priv fn small_stream() -> Song fails { Error } {
     }
 }
 
+test "a song can wait for a retry only until the first source could make progress" {
+    let g = small_stream()?
+    g.size = 4 * PIECE
+    assert g.retry_delay(25) == 0
+    g.calm_until = 100
+    assert g.retry_delay(25) == 75 && g.retry_delay(100) == 0
+    g.disk = 1
+    assert g.retry_delay(25) == 0
+    g.fill_next = 70
+    assert g.retry_delay(25) == 45 && g.retry_delay(70) == 0
+    g.fill_next = 150
+    assert g.retry_delay(25) == 75
+    let l = Load { h: 1, from: 0, to: PIECE, got: 0 }
+    g.loads = [l]
+    assert g.retry_delay(25) == 0
+    g.loads = []
+    g.fill = .Some(l)
+    assert g.retry_delay(25) == 0
+    g.fill = .None
+    g.marks = [1]
+    assert g.retry_delay(25) == 0
+    g.marks = []
+    note_span(mut g.have, 0, 80)
+    assert g.retry_delay(25) == 0
+    g.at = 80
+    assert g.retry_delay(25) == 75
+    g.at = g.size
+    assert g.retry_delay(25) == 0
+}
+
 test "one fragment starts playback and the second range goes to the requested position" {
     provide { std.sys.Host, TestRanges, Disk.None, Journal.Quiet } {
         let g = small_stream()?

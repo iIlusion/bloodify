@@ -780,7 +780,14 @@ pub fn Deck.turn(mut d: Deck, ring: std.sync.Mutex<Ring>, errands: std.sync.Chan
 pub fn Deck.nap(d: Deck) -> u64 needs { std.sys.Clock } {
     let t = std.sys.Clock.now()
     let tend = std.num.min(std.num.min(d.tend_at, d.tend_next_at), if d.calm_at > 0 { d.calm_at } else { std.u64.MAX })
-    std.num.min(d.rest(), if tend > t { tend - t } else { 1_000_000 })
+    let rest = d.rest()
+    // In backoff there are no bytes to poll. The inbox still wakes us for
+    // a new command and maintenance on either song keeps its own deadline.
+    if d.playing && !d.started && !d.done && d.written == 0 && d.block.is_empty() &&
+        d.reel is .Some(r) && !r.song.is_empty() {
+        rest = std.num.max(rest, r.song[0].retry_delay(t))
+    }
+    std.num.min(rest, if tend > t { tend - t } else { 1_000_000 })
 }
 
 priv fn Deck.rest(d: Deck) -> u64 {

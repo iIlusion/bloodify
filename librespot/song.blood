@@ -759,6 +759,15 @@ pub fn Song.waiting_for_cache(mut g: Song) -> bool needs { Disk, Journal, std.sy
     false
 }
 
+/// When neither the reader nor the cache can fetch a missing byte, both
+/// retries are on timers. An in-flight load or a local piece can arrive sooner.
+pub fn Song.retry_delay(g: Song, now: u64) -> u64 {
+    if g.calm_until <= now || !g.loads.is_empty() || g.fill is .Some(_) || g.broken is .Some(_) { return 0 }
+    if g.at >= g.size || has_mark(g, g.at / PIECE) || g.buffered() > 0 { return 0 }
+    let until = if g.disk == 0 { g.calm_until } else { std.num.min(g.calm_until, g.fill_next) }
+    if until > now { until - now } else { 0 }
+}
+
 /// Waits only for a load covering the reader. False when the inbox should be waited on instead.
 pub fn Song.wait_for_bytes(g: Song, ms: u32) -> bool needs { Web } {
     for l in g.loads {
