@@ -383,7 +383,7 @@ priv fn read_header(mut d: Decoder, from: u64, to: u64) -> bool fails { Error } 
                     fail e
                 },
             }
-            d.work = [new_work(setup.channels, setup.halves[1])]
+            d.work = [new_work(setup)]
             d.setup = [setup]
             d.stage = .Playing
             true

@@ -104,18 +104,41 @@ priv fn read_vectors(mut b: Bits, data: [u8], entries: u64, dims: u64, mut budge
     let count = entries * dims
     if count > budget.numbers { fail .TooBig }
     budget.numbers -= count
-    let side = if kind == 1 { lattice_side(entries, dims) } else { count }
-    let steps: Vec<f32> = Vec.with_capacity(side)
-    for _ in 0..side { steps.push(take(mut b, data, width).to_f32()) }
-    if is_over(b) { fail .BadSetup }
+    let lattice = kind == 1 && dims > 1
+    let side = if lattice { lattice_side(entries, dims) } else { count }
+    if side * width > b.end - b.pos { fail .BadSetup }
+    // Only a multidimensional lattice reuses values. Explicit lists and
+    // one-dimensional books can be read straight into the result.
+    let steps: Vec<f32> = []
+    if lattice {
+        steps = Vec.with_capacity(side)
+        for _ in 0..side { steps.push(take(mut b, data, width).to_f32()) }
+    }
     let out: Vec<f32> = Vec.with_capacity(count)
+    if lattice && !running {
+        // Entry e takes its first digit from e % side. Its remaining
+        // digits are the first dims - 1 digits of entry e / side.
+        for value in mut steps { value = (value.to_f64() * step + low + 0.0).to_f32() }
+        let digit: u64 = 0
+        let prefix: u64 = 0
+        for _ in 0..entries {
+            out.push(steps[digit])
+            for offset in 1..dims {
+                let x = out[prefix + offset - 1]
+                out.push(x)
+            }
+            digit += 1
+            if digit == side { digit = 0; prefix += dims }
+        }
+        return out
+    }
     for entry in 0..entries {
         let last: f32 = 0.0
         let rest = entry
-        for i in 0..dims {
-            let pick = if kind == 1 { rest % side } else { entry * dims + i }
-            if kind == 1 { rest /= side }
-            let x = (steps[pick].to_f64() * step + low + last.to_f64()).to_f32()
+        for _ in 0..dims {
+            let value = if lattice { steps[rest % side] } else { take(mut b, data, width).to_f32() }
+            if lattice { rest /= side }
+            let x = (value.to_f64() * step + low + last.to_f64()).to_f32()
             if running { last = x }
             out.push(x)
         }

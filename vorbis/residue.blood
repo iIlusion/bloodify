@@ -64,6 +64,26 @@ priv fn read_detail(
     let vectors = live.len()
     let room = vectors * parts
     if room > kinds.len() { kinds.resize_u8(room, 0) }
+    // Stereo stored as one vector and a single channel both use a single row.
+    // A two-digit book needs one division and no modulo on its high digit.
+    if vectors == 1 && live[0] && r.kind != 0 && group == 2 && books[r.class_book].entries == r.classes * r.classes {
+        for pass in 0..r.passes {
+            for p in 0..parts {
+                if pass == 0 && (p & 1) == 0 {
+                    let word = book_entry(books[r.class_book], data, mut b)
+                    if word == NONE { return reach }
+                    kinds[p] = (word / r.classes).to_u8()
+                    if p + 1 < parts { kinds[p + 1] = (word % r.classes).to_u8() }
+                }
+                let book = r.books[kinds[p].to_u64() * 8 + pass]
+                if book == NONE { continue }
+                let at = from + p * r.size
+                add_run(books[book], data, mut b, mut lines[at..at + r.size])
+                if is_over(b) { return reach }
+            }
+        }
+        return reach
+    }
     for pass in 0..r.passes {
         let part: u64 = 0
         while part < parts {

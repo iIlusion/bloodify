@@ -162,6 +162,21 @@ test "info and comments are the stream's" {
     assert out.len() == 2 * n && d.position() == .Some(n)
 }
 
+test "only a stream using floor zero needs room for spectral pairs" {
+    let d = Decoder.new()
+    let out: Vec<f32> = []
+    d.feed(song()?)
+    assert d.next(mut out)? == .Started
+    assert d.work[0].pairs.is_empty() && d.work[0].loudness.is_empty()
+    // A stream may mix both floor types, even if the first mode uses floor 1.
+    d.setup[0].floors.push(.Zero(Floor0 {
+        order: 4, rate: 44_100, bark_size: 32, amplitude_bits: 6, amplitude_offset: 60,
+        books: [0], maps: [[], []],
+    }))
+    let mixed = new_work(d.setup[0])
+    assert mixed.pairs.len() == 2 * PAIRS && mixed.loudness.len() == 2
+}
+
 test "the size of the pieces makes no difference" {
     let data = song()?
     let whole = play(data, data.len())
