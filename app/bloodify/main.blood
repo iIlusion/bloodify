@@ -172,6 +172,7 @@ priv fn run(controlled: bool, move mode: Mode, each: (u64, State) -> bool) -> u8
         if !quiet && !(std.os.target() is .Windows) { MacWindow.leave() }
         let _ = deck.try_send(.Quit)
         let _ = library.try_send(.Quit)
+        librespot.Web.priority()
         let _ = screen.try_send(.Quit)
         let _ = solo.try_send(.Quit)
         std.sync.Channel.close(chores)
@@ -186,6 +187,24 @@ priv fn run(controlled: bool, move mode: Mode, each: (u64, State) -> bool) -> u8
     out
 }
 
+// A taller window shows more rows. Leave the ordinary window and short
+// queues at their usual sizes. The scene can still grow as views change.
+fn State.scene_capacity(s: State, tall: bool) -> u64 {
+    if s.who is .Out | .Waiting { return 64 }
+    if s.lib.side.len() > 4 {
+        if s.place is .List(_) {
+            if !tall { return 640 }
+            return if s.right is .Queue { 896 } else { 832 }
+        }
+        return if tall && s.place is .Home { 640 } else { 512 }
+    }
+    let known = s.lib.songs.known()
+    if known == 0 { return 192 }
+    if known <= 2 { return 320 }
+    if tall && known > 8 && s.place is .List(_) && s.right is .Queue { return 608 }
+    512
+}
+
 priv fn window_loop(
     controlled: bool, mode: Mode, d: Dirs, mut s: State, began: u64, news: std.sync.Channel<News>, told: std.sync.Channel<Told>, deck: std.sync.Channel<ToPlayer>, library: std.sync.Channel<ToLibrary>, chores: std.sync.Channel<Chore>,
     painted: std.sync.Channel<Painted>, screen: std.sync.Channel<ToScreen>, solo: std.sync.Channel<ToSolo>, now: std.sync.Mutex<Now>, frame: std.sync.Mutex<Frame>, each: (u64, State) -> bool,
@@ -197,11 +216,14 @@ priv fn window_loop(
     MacWindow.before()
     let r = if bare { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
     defer r.close()
-    // The scene grows automatically. Reserve for the restored first view once,
-    // before showing the window, to avoid doubling all its buffers at first paint.
-    let capacity: u64 = if s.who is .Out | .Waiting { 64 } else if s.lib.side.len() > 4 {
-        if s.place is .List(_) { 640 } else { 512 }
-    } else if s.lib.songs.known() == 0 { 192 } else if s.lib.songs.known() <= 2 { 320 } else { 512 }
+    // Use the previous placement only to size the first scene. A larger
+    // layout can still grow, and the host supplies the real client size.
+    let tall = if std.os.target() is .Windows && !bare {
+        let (w, h) = (0.0f64, 0.0f64)
+        MacWindow.size(mut w, mut h)
+        h >= 920.0 * s.zoom.to_f64()
+    } else { false }
+    let capacity = s.scene_capacity(tall)
     let kind: Type = .SerifGeist
     let thumb = SharedImage {}
     let look = Look { covers: Covers.new(), visual: ui.ImageId.none(), level: 0.0, title: kind.title_scale() }
@@ -210,6 +232,7 @@ priv fn window_loop(
     let dressed = false
     let turns: u64 = 0
     let next_glide: u64 = 0
+    let next_spin: u64 = 0
     let script: u64 = 0
     let slot = ui.ExternalSlot { raw: 1 }
     let sheet: Vec<u8> = []
@@ -310,7 +333,20 @@ priv fn window_loop(
                 r.wake_now()
             }
         } else { next_glide = 0 }
-        if std.os.target() is .Windows { r.set_idle_wait_ms(wait) }
+        if std.os.target() is .Windows {
+            r.set_idle_wait_ms(wait)
+            // Only the loading arc is moving. Unlike a sleep, the host wait
+            // ends on input, a window message or a wake from the player.
+            let interval = if s.play.loading && dressed && !bare && !scripted && !moving && !fading && live == 0 {
+                s.spinner_ns(MacAny.visible())
+            } else { 0 }
+            if interval == 0 { next_spin = 0 } else {
+                if t + 1_000_000 < next_spin && next_spin <= t + interval {
+                    ui.WindowHost.wait((next_spin - t) / 1_000_000)
+                }
+                next_spin = std.sys.Clock.now() + interval
+            }
+        }
         // The first round doesn't wait: the window is dressed after it.
         if turns < 3 { r.wake_now() }
         let on_ = r.next(
@@ -645,6 +681,14 @@ priv fn State.line_of_mac(s: State, bare: bool) -> i32 needs { MacWindow } {
     let y = MacWindow.pointer_up() / s.zoom.to_f64()
     (if s.play.held is .Some(_) || y > 74.0 && y < 98.0 { 0 } else { 1 }) + (if s.w >= 1200.0 { 2 } else { 0 })
 }
+/// Space the Windows spinner frames further apart after interaction stops.
+/// Let the host set the pace during a drag, a seek or a visual.
+fn State.spinner_ns(s: State, visible: i32) -> u64 {
+    if visible == 0 || !s.play.loading || s.minimized || s.stage || s.grabbed != 0 ||
+        s.play.held is .Some(_) || s.drag is .Some(d) && d.live { return 0 }
+    if visible == 1 { 32_000_000 } else { 62_000_000 }
+}
+
 /// How often the song's place is drawn anew where no layer does it, in ms; 0 for never.
 fn State.tick_ms(s: State, under: bool, visible: i32 = 1) -> i64 {
     if visible == 0 || !s.play.on || s.play.loading { return 0 }

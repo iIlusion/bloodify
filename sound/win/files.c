@@ -9,6 +9,16 @@
 #include <wchar.h>
 #include <smmintrin.h>
 
+// Clang sees absolute header paths here. Keep the assertion, line and
+// header name in CRT diagnostics without embedding the build directory.
+#ifndef NDEBUG
+#include <assert.h>
+#define SM_AUDIO_ASSERT(expr) \
+    ((expr) ? (void)0 : _wassert(_CRT_WIDE(#expr), _CRT_WIDE(__FILE_NAME__), __LINE__))
+#define DRFLAC_ASSERT SM_AUDIO_ASSERT
+#define DRMP3_ASSERT SM_AUDIO_ASSERT
+#endif
+
 // AVX2 is part of the Windows build's CPU requirement. Let dr_flac use its
 // SSE4.1 predictor too. Retain the order and precision of the original filters.
 #pragma clang fp contract(off)
@@ -17,12 +27,14 @@
 #define DR_FLAC_IMPLEMENTATION
 #define DR_FLAC_NO_STDIO
 #define DR_FLAC_NO_OGG
-#define DRFLAC_API static __attribute__((unused))
+// Keep the FLAC reader out of stereo(). Optimise the entry points for
+// size while leaving the inner decoding routines at the normal -O2.
+#define DRFLAC_API static __attribute__((unused, minsize, noinline, aligned(32)))
 #define DRFLAC_PRIVATE static
 #include "dr/dr_flac.h"
 #define DR_MP3_NO_STDIO
 #define DR_MP3_IMPLEMENTATION
-#define DRMP3_API static __attribute__((unused))
+#define DRMP3_API static __attribute__((unused, minsize, aligned(32)))
 #define DRMP3_PRIVATE static
 #include "dr/dr_mp3.h"
 #pragma clang attribute pop

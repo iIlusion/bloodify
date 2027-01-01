@@ -1073,6 +1073,25 @@ test "no trouble names a Mac on Windows" {
     for t in said { assert !t.contains("Mac") && !t.contains("mac") && !t.contains("Keychain") }
 }
 
+test "the loading arc leaves active interaction and visuals to the window" {
+    let s = State {}
+    assert s.spinner_ns(1) == 0
+    s.play.loading = true
+    assert s.spinner_ns(1) == 32_000_000 && s.spinner_ns(2) == 62_000_000
+    assert s.spinner_ns(0) == 0
+    s.minimized = true
+    assert s.spinner_ns(1) == 0
+    s.minimized = false
+    s.grabbed = 1
+    assert s.spinner_ns(2) == 0
+    s.grabbed = 0
+    s.play.held = .Some(0.5)
+    assert s.spinner_ns(1) == 0
+    s.play.held = .None
+    s.stage = true
+    assert s.spinner_ns(2) == 0
+}
+
 test "the clock ticks only where it is seen" {
     let s = State {}
     assert s.tick_ms(false) == 0
@@ -1538,6 +1557,32 @@ priv fn Rig.walk(mut r: Rig, look: Look, x0: f32, x1: f32, y: f32) {
     r.turn(look, .Move { x: x1, y })
 }
 
+test "showing the row buttons keeps the title and time in place" {
+    let look = a_look()
+    defer look.close()
+    for width in [1180.0f32, 1280.0, 1720.0] {
+        let r = rig(look)
+        r.s.right = .Queue
+        r.s.w = width
+        r.turn(look, .Resize { width, height: 820.0 })
+        r.w.invalidate()
+        r.turn(look, .Move { x: 10.0, y: 10.0 })
+        let i = unliked_row(r.s)
+        let row = ui.key("window").child("all").child("up").child("main").child("page").child("song").index(i).child("r")
+        let title = row.child("w").child("t")
+        let time = row.child("l")
+        let name = r.w.rect_of(title)
+        let duration = r.w.rect_of(time)
+        assert name is .Some(_) && duration is .Some(_)
+        assert r.w.rect_of(row.child("h").child("b")) is .None
+        r.turn(look, .Move { x: r.s.side_w() + 140.0, y: y_of(r.s, i) - 8.0 })
+        assert r.w.rect_of(row.child("h").child("b")) is .Some(_)
+        assert r.w.rect_of(title) == name && r.w.rect_of(time) == duration
+        r.turn(look, .Move { x: 10.0, y: 10.0 })
+        assert r.w.rect_of(title) == name && r.w.rect_of(time) == duration
+    }
+}
+
 test "from a row's title the pointer reaches the heart and likes the song" {
     let look = a_look()
     defer look.close()
@@ -1683,6 +1728,39 @@ test "a press keeps its row lit, a drag does not" {
     assert r.s.lit == .Some(2)
     r.turn(look, .Move { x: 500.0, y: y - 60.0 })
     assert r.s.drag is .Some(d) && d.live && r.s.lit.is_none()
+}
+
+test "growing a tall scene preserves the scrolled playlist and queue" {
+    let s = pretend_state()
+    s.w = 1920.0
+    s.h = 1010.0
+    s.place = .List("spotify:playlist:p0")
+    s.right = .Queue
+    s.scroll.insert("spotify:playlist:p0", 602.0)
+    s.right_scroll = 192.0
+    // Only Windows supplies a placement hint. Icon implementations differ
+    // across hosts, so compare layout within the same host.
+    let hint = std.os.target() is .Windows
+    let cap = s.scene_capacity(hint)
+    let look = a_look()
+    defer look.close()
+    let w = ui.Scene.open<Msg>(cap, s.w, s.h)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+    if hint {
+        assert cap > s.scene_capacity(false)
+        assert w.node_count() <= cap
+    }
+
+    let small = ui.Scene.open<Msg>(256, s.w, s.h)
+    let _ = small.step_with(s, mut ui.FakeShell {}, ui.OutlineText { advance: 7.0 }, { s, mut v => draw(mut v, look, s) })
+    assert small.node_count() > 256 && small.node_count() == w.node_count()
+    let up = ui.key("window").child("all").child("up")
+    let title = up.child("main").child("page").child("song").index(10).child("r").child("w").child("t")
+    let queue = up.child("right").child("queue")
+    assert w.rect_of(title) is .Some(_) && w.rect_of(title) == small.rect_of(title)
+    assert w.rect_of(queue) is .Some(_) && w.rect_of(queue) == small.rect_of(queue)
+    let guest = State { who: .Guest, guest: true }
+    assert guest.scene_capacity(true) == guest.scene_capacity(false)
 }
 
 test "an artist's menu offers a radio, and it goes to the artist's radio" {

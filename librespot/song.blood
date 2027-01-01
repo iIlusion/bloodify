@@ -15,8 +15,15 @@ priv const READ_AHEAD: u64 = 1_310_720
 priv const PIECE: u64 = 65_536
 /// So much stays behind the reader, for a short jump back.
 priv const KEEP_BEHIND: u64 = 2_097_152
-/// What the disk has is read from there when its turn comes, and doesn't stay.
+/// Read two pieces ahead from disk.
 priv const DISK_AHEAD: u64 = 131_072
+
+/// Windows can keep a range and a piece ahead when those bytes are
+/// already on their way to disk, without requesting more data.
+priv fn near_reader(g: Song, i: u64) -> bool {
+    let ahead = if std.os.target() is .Windows { PIECE + LOAD_MOST } else { DISK_AHEAD }
+    i * PIECE + PIECE > g.at && i * PIECE < g.at + ahead
+}
 
 @derive(Copy)
 priv struct Load { h: u64, from: u64, to: u64, got: u64 }
@@ -95,9 +102,75 @@ priv struct Opened {
 /// network if `Disk` has it, and one from an earlier run only its key.
 /// With streaming, check the rest of a cached song as it is read. The reader can renew a missing part.
 pub fn Session.song(mut s: Session, uri: Uri, quality: Quality = .High, streaming: bool = false) -> Song needs { World } fails { Error } {
+    let request = s.start_song(uri, quality, streaming)?
+    s.finish_song(move request)?
+}
+
+/// Progress through the catalogue, the storage address, and the first range.
+/// Keep the request with the session that opened it, then finish or drop it.
+pub struct SongRequest {
+    priv stage: Opening
+}
+
+priv enum Opening {
+    Metadata { uri: Uri, quality: Quality, streaming: bool, page: Reading }
+    Address { song: Song, opened: Opened, checked: Vec<u8>, h: u64 }
+    Bytes { song: Song, opened: Opened, checked: Vec<u8>, first: u64, until: u64 }
+    Taken
+}
+
+pub fn SongRequest.drop(move r: SongRequest) needs { Web, Disk } {
+    match move r.stage {
+        .Metadata { page, .. } => page.drop()
+        .Address { song, h, .. } => { Web.drop(h); song.close() }
+        .Bytes { song, first, .. } => { if first != 0 { Web.drop(first) }; song.close() }
+        .Taken => {}
+    }
+}
+
+/// Only a single catalogue record is in flight here. The ordinary request
+/// handlers still own the retries, status checks, and rate limits.
+priv fn waiting(r: SongRequest, ms: u32) -> bool needs { Web, std.sys.Clock } {
+    match r.stage {
+        .Metadata { page, .. } => !page.handles.is_empty() && Web.pending(page.handles[0], 0, ms)
+        .Address { h, .. } => Web.pending(h, 0, ms)
+        .Bytes { first, until, .. } => first != 0 && Web.pending(first, OWN_HEADER + 4, ms) && std.sys.Clock.now() < until
+        .Taken => false
+    }
+}
+
+/// The caller may give a more recent Play priority between waits.
+pub fn Session.song_pending(mut s: Session, mut r: SongRequest, ms: u32 = 16) -> bool needs { World } fails { Error } {
+    if waiting(r, ms) { return true }
+    advance_song(mut s, mut r)?
+}
+
+priv fn advance_song(mut s: Session, mut r: SongRequest) -> bool needs { World } fails { Error } {
+    if r.stage is .Bytes { .. } { return false }
+    let stage = std.mem.replace(mut r.stage, .Taken)
+    r = match move stage {
+        .Metadata { uri, quality, streaming, page } => {
+            let o = find_song(mut s, uri, quality, move page)?
+            open_track(mut s, move o, streaming)?
+        }
+        .Address { song, opened, checked, h } => confirm_track(mut s, move song, move opened, move checked, true, h)?
+        _ => fail Error.NoApp
+    }
+    true
+}
+
+pub fn Session.start_song(mut s: Session, uri: Uri, quality: Quality, streaming: bool) -> SongRequest needs { World } fails { Error } {
     let which = s.opened.find_index({ o => o.uri == uri && o.quality == quality })
     let cached: Option<Opened> = if which is .Some(i) { (try s.opened.remove(i)).ok() } else { .None }
-    let o = if move cached is .Some(ready) { ready } else { facts_of(mut s, uri, quality) ?? find_song(mut s, uri, quality)? }
+    let known = if move cached is .Some(ready) { Option.Some(move ready) } else { facts_of(mut s, uri, quality) }
+    if move known is .Some(o) { return open_track(mut s, move o, streaming)? }
+    if !(uri.kind is .Track | .Episode) { fail .BadLink { text: uri.text() } }
+    let page = if streaming { s.records_ahead([uri]) } else { Reading {} }
+    SongRequest { stage: .Metadata { uri, quality, streaming, page } }
+}
+
+priv fn open_track(mut s: Session, move o: Opened, streaming: bool) -> SongRequest needs { World } fails { Error } {
+    let uri = o.uri
     let known = o.key is .Some(_)
     // The key goes with the song that was asked for, also when the file is another release's; librespot does so.
     // It comes while we look at the disk and ask for the address.
@@ -111,10 +184,28 @@ pub fn Session.song(mut s: Session, uri: Uri, quality: Quality = .High, streamin
         size: 0, pieces: [], tidy_at: 0, have: [], loads: [], skip: 0, at: 0, ahead: READ_AHEAD, failures: 0, calm_until: 0, broken: .None,
         disk: 0, marks: [], begun: false, fill: .None, fill_bytes: [], fill_next: 0, fill_failures: 0,
     }
+    let checked = disk_find(mut song, streaming)
+    if streaming && song.addresses.is_empty() && !song.is_whole() {
+        let h = read_ahead(mut s, address_query(song.file)).h
+        if h != 0 {
+            // Only one key request may be outstanding per session. Collect the
+            // one already sent while the address arrives, before yielding.
+            if !known && s.asked is .Some(w) && w.song == uri.id && w.file == song.file {
+                let key = try { s.key(uri.id, song.file)? } catch { e => { Web.drop(h); song.close(); fail e } }
+                o.key = .Some(std.Redacted.new(key))
+            }
+            return SongRequest { stage: .Address { song, opened: o, checked, h } }
+        }
+    }
+    confirm_track(mut s, move song, move o, move checked, streaming, 0)?
+}
+
+priv fn confirm_track(mut s: Session, move song: Song, move o: Opened, move checked: Vec<u8>, streaming: bool, address: u64) -> SongRequest needs { World } fails { Error } {
+    let uri = o.uri
+    let quality = o.quality
     try {
-        let checked = disk_find(mut song, streaming)
         if song.addresses.is_empty() && !song.is_whole() {
-            try { song.addresses = song_addresses(mut s, song.file)? } catch { e => {
+            try { song.addresses = song_addresses(mut s, song.file, address)? } catch { e => {
                 // What the disk has can be played all the same.
                 if !e.is_passing() || !has_mark(song, 0) { fail e }
                 Journal.note("only what the disk has: ${e.message()}")
@@ -125,27 +216,41 @@ pub fn Session.song(mut s: Session, uri: Uri, quality: Quality = .High, streamin
         o.key = .Some(std.Redacted.new(key))
         premium_only(s)?
         if o.judged_for is .Some(c) && knows_account(s) && c != s.account.country { fail Error.Changed { what: "The country" } }
-        song_begin(mut song, move checked)?
-        step(s, "the song's first bytes")
     } catch { e => {
         song.close()
         if e is .Changed { .. } && o.judged_for is .Some(_) {
             // Other songs play here; so all is asked anew.
             Journal.note("the account is in another country now")
             s.opened.push(find_song(mut s, uri, quality)?)
-            return s.song(uri, quality, streaming)?
+            return s.start_song(uri, quality, streaming)?
         }
         fail e
     } }
+    requested(move song, move o, move checked)
+}
+
+priv fn requested(move song: Song, move opened: Opened, move checked: Vec<u8>) -> SongRequest needs { Web, std.sys.Clock } {
+    let first = if checked.is_empty() && !has_mark(song, 0) && !song.addresses.is_empty() {
+        start_load(song.addresses[0], 0, FIRST_LOAD)
+    } else { 0 }
+    let until = if first != 0 { std.sys.Clock.now() + START_MOST } else { 0 }
+    SongRequest { stage: .Bytes { song, opened, checked, first, until } }
+}
+
+pub fn Session.finish_song(mut s: Session, move request: SongRequest) -> Song needs { World } fails { Error } {
+    while advance_song(mut s, mut request)? {}
+    let .Bytes { song, opened: o, checked, first, until } = move request.stage else { fail Error.NoApp }
+    try { song_begin(mut song, move checked, first, until)? } catch { e => { song.close(); fail e } }
+    step(s, "the song's first bytes")
     s.opened.push(Opened { addresses: song.addresses.clone(), judged_for: .None, ..o })
     if s.opened.len() > 100 { s.opened.drop_front(1) }
     song
 }
 
 /// Asks Spotify about the song, and keeps what it says for the next run.
-priv fn find_song(mut s: Session, uri: Uri, quality: Quality) -> Opened needs { World } fails { Error } {
+priv fn find_song(mut s: Session, uri: Uri, quality: Quality, move reading: Reading = Reading {}) -> Opened needs { World } fails { Error } {
     if !(uri.kind is .Track | .Episode) { fail .BadLink { text: uri.text() } }
-    let found = records(mut s, [uri])?
+    let found = records(mut s, [uri], move reading)?
     let .Some(own) = found.get_view(uri) else { fail .NotFound { what: "that ${uri.kind.word()}" } }
     let facts = Facts { country: s.account.country.clone(), catalogue: s.account.catalogue.clone(), hides_explicit: s.account.hides_explicit, own: own.to_owned() }
     let m = market(s)
@@ -186,10 +291,15 @@ priv fn choose(uri: Uri, quality: Quality, facts: Facts, m: Market) -> Opened fa
 /// Five minutes are kept in hand.
 priv fn still_good(url: str, now: u64) -> bool { if address_end(url) is .Some(t) { now + 300 < t } else { true } }
 
+priv fn address_query(file: [u8; 20]) -> Ask {
+    Ask { path: "/storage-resolve/files/audio/interactive/${std.enc.hex_str(file)}", doing: "finding the song's file" }
+}
+
 /// Where the file lies now: addresses that are good for some hours, the ones with the most time left as they came.
-priv fn song_addresses(mut s: Session, file: [u8; 20]) -> Vec<str> needs { World } fails { Error } {
-    let doing = "finding the song's file"
-    let body = ask(mut s, Ask { path: "/storage-resolve/files/audio/interactive/${std.enc.hex_str(file)}", doing: doing.clone() })?
+priv fn song_addresses(mut s: Session, file: [u8; 20], started: u64 = 0) -> Vec<str> needs { World } fails { Error } {
+    let a = address_query(file)
+    let doing = a.doing.clone()
+    let body = ask(mut s, a, started)?
     let out: Vec<str> = []
     let result: u64 = 0
     let old: u64 = 0
@@ -228,19 +338,25 @@ priv fn address_end(url: str) -> Option<u64> {
 }
 
 /// Loads the first bytes, which also tell the size, and looks whether the key was right.
-priv fn song_begin(mut g: Song, move checked: Vec<u8> = []) needs { Web, Disk, Journal, std.sys.Clock } fails { Error } {
+priv fn song_begin(mut g: Song, move checked: Vec<u8> = [], first: u64 = 0, deadline: u64 = 0) needs { Web, Disk, Journal, std.sys.Clock } fails { Error } {
     let doing = "loading the song"
     if !checked.is_empty() { use_piece(mut g, 0, move checked); return song_head(mut g)? }
     if has_mark(g, 0) && disk_take(mut g, 0) { return song_head(mut g)? }
-    let until = std.sys.Clock.now() + START_MOST
+    let until = if deadline != 0 { deadline } else { std.sys.Clock.now() + START_MOST }
     let last: Error = .Network { doing: doing.clone(), why: "no server had it" }
     let known = g.size
     g.size = 0
     for i in 0..g.addresses.len() {
-        let h = start_load(g.addresses[0], 0, FIRST_LOAD)
+        let h = if i == 0 && first != 0 { first } else { start_load(g.addresses[0], 0, FIRST_LOAD) }
         let size: u64 = 0
         if h != 0 {
-            while Web.status(h) == 0 && Web.going(h) is .Running { Web.wait(h, 1000) }
+            while Web.status(h) == 0 && Web.going(h) is .Running {
+                if std.sys.Clock.now() >= until {
+                    Web.drop(h)
+                    fail .Network { doing: doing.clone(), why: "it came to a stop" }
+                }
+                Web.wait(h, 1000)
+            }
             let status = Web.status(h)
             Journal.note("${plain_address(g.addresses[0])}: ${if status == 0 { Web.why(h) } else { "HTTP $status" }}")
             Journal.note("+ the song's data: ${if status == 0 { "no answer" } else { "HTTP $status" }}")
@@ -392,7 +508,7 @@ priv fn tidy(mut g: Song) {
     // Loads on their way may reach a little further than `ahead`.
     let high = std.num.min(g.at + std.num.min(g.ahead, g.size) + 2 * LOAD_MOST, g.size)
     for i in 1..g.pieces.len() {
-        let near = i * PIECE + PIECE > g.at && i * PIECE < g.at + DISK_AHEAD
+        let near = near_reader(g, i)
         if g.pieces[i].is_empty() || near || (i >= low && i * PIECE < high && !has_mark(g, i)) { continue }
         g.pieces[i] = []
         forget_span(mut g.have, i * PIECE, std.num.min((i + 1) * PIECE, g.size))
@@ -648,6 +764,15 @@ pub fn Song.waiting_for_cache(mut g: Song) -> bool needs { Disk, Journal, std.sy
         if !disk_take(mut g, i) { return false }
     }
     false
+}
+
+/// When neither the reader nor the cache can fetch a missing byte, both
+/// retries are on timers. An in-flight load or a local piece can arrive sooner.
+pub fn Song.retry_delay(g: Song, now: u64) -> u64 {
+    if g.calm_until <= now || !g.loads.is_empty() || g.fill is .Some(_) || g.broken is .Some(_) { return 0 }
+    if g.at >= g.size || has_mark(g, g.at / PIECE) || g.buffered() > 0 { return 0 }
+    let until = if g.disk == 0 { g.calm_until } else { std.num.min(g.calm_until, g.fill_next) }
+    if until > now { until - now } else { 0 }
 }
 
 /// Waits only for a load covering the reader. False when the inbox should be waited on instead.

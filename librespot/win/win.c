@@ -53,8 +53,34 @@ typedef struct {
     wchar_t *raw;  // the headers of the answer
     int32_t status;
     wchar_t why[256];
-    bool done, dropped;
+    bool done, dropped, gentle;
+    unsigned watching;
 } Request;
+
+// An opening song waits for the response and a new selection at the same
+// time. No request pointers cross threads here. Ordinary reads and unrelated
+// downloads use their own condition variables exactly as before.
+static SRWLOCK choice_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE choice_news = CONDITION_VARIABLE_INIT;
+static uint64_t choice;
+static _Thread_local uint64_t seen;
+
+void bm_http_priority(void) {
+    AcquireSRWLockExclusive(&choice_lock);
+    ++choice;
+    WakeAllConditionVariable(&choice_news);
+    ReleaseSRWLockExclusive(&choice_lock);
+}
+
+// Always take q->lock before choice_lock. An opener releases q->lock
+// only once it owns choice_lock, so neither type of wake can be missed.
+static void announce(Request *q) {
+    WakeAllConditionVariable(&q->news);
+    if (!q->watching) return;
+    AcquireSRWLockExclusive(&choice_lock);
+    WakeAllConditionVariable(&choice_news);
+    ReleaseSRWLockExclusive(&choice_lock);
+}
 
 static HINTERNET shared(void) {
     static HINTERNET s;
@@ -123,6 +149,7 @@ static HINTERNET open_request(const wchar_t *method, const wchar_t *url, HINTERN
 // Reader and writer share this buffer. Reclaim a consumed prefix only
 // under pressure and only if that moves at most as much as was taken.
 static bool reserve_reply(Request *q, size_t n) {
+    if (q->taken == q->len) q->len = q->taken = 0;
     if (n <= q->room - q->len) return true;
     if (q->taken && q->taken >= q->len - q->taken) {
         q->len -= q->taken;
@@ -145,20 +172,30 @@ static bool reserve_reply(Request *q, size_t n) {
     return true;
 }
 
-static bool add_piece(Request *q, HINTERNET r, DWORD *code) {
-    uint8_t b[8192];
-    DWORD n = 0;
-    // Ask first. A read alone could wait for a full buffer.
-    if (!WinHttpQueryDataAvailable(r, &n)) { *code = GetLastError(); return false; }
-    if (!n) return false;
-    if (n > 8192) n = 8192;
-    if (!WinHttpReadData(r, b, n, &n)) { *code = GetLastError(); return false; }
-    if (!n) return false;
+static bool add_piece(Request *q, HINTERNET r, DWORD *code, DWORD *left) {
+    DWORD n = *left < 65536 ? *left : 65536;
+    if (!n) {
+        // Foreground responses must deliver even the first short fragment.
+        // Also check for EOF rather than trusting the declared length.
+        if (!WinHttpQueryDataAvailable(r, &n)) { *code = GetLastError(); return false; }
+        if (!n) return false;
+        if (n > 8192) n = 8192;
+    }
+    // Only the producer can resize, compact or reset this buffer. The reader
+    // may advance taken while WinHTTP fills the unpublished tail without a lock.
     AcquireSRWLockExclusive(&q->lock);
     bool ok = !q->dropped;
     if (ok && !reserve_reply(q, n)) { ok = false; *code = ERROR_NOT_ENOUGH_MEMORY; }
-    if (ok) { memcpy(q->data + q->len, b, n); q->len += n; }
-    WakeAllConditionVariable(&q->news);
+    uint8_t *tail = ok ? q->data + q->len : NULL;
+    ReleaseSRWLockExclusive(&q->lock);
+    if (!ok) return false;
+    if (!WinHttpReadData(r, tail, n, &n)) { *code = GetLastError(); return false; }
+    if (!n) return false;
+    if (*left) *left -= n;
+    AcquireSRWLockExclusive(&q->lock);
+    ok = !q->dropped;
+    q->len += n;
+    announce(q);
     ReleaseSRWLockExclusive(&q->lock);
     return ok;
 }
@@ -181,9 +218,16 @@ static DWORD WINAPI run_request(void *arg) {
             AcquireSRWLockExclusive(&q->lock);
             q->raw = raw;
             q->status = (int32_t)status;
-            WakeAllConditionVariable(&q->news);
+            announce(q);
             ReleaseSRWLockExclusive(&q->lock);
-            while (add_piece(q, r, &code)) {}
+            DWORD left = 0;
+            if (q->gentle && status == 206) {
+                // Background ranges can arrive in whole cache pieces.
+                DWORD bytes = sizeof left;
+                if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                         NULL, &left, &bytes, NULL)) left = 0;
+            }
+            while (add_piece(q, r, &code, &left)) {}
         }
     }
     if (r) WinHttpCloseHandle(r);
@@ -193,7 +237,7 @@ static DWORD WINAPI run_request(void *arg) {
     if (code) explain(code, q->why, 256);
     q->done = true;
     if (!q->dropped) under_way--;
-    WakeAllConditionVariable(&q->news);
+    announce(q);
     ReleaseSRWLockExclusive(&q->lock);
     let_go(q);
     return 0;
@@ -214,7 +258,6 @@ static bool submit_request(Request *q) {
 // Headers are lines of "Name: value". 0 when the address can not be read.
 uint64_t bm_http_start(const uint8_t *method, size_t mn, const uint8_t *url, size_t un, const uint8_t *headers, size_t hn,
                        const uint8_t *body, size_t bn, uint32_t timeout_ms, int32_t gentle) {
-    (void)gentle; // WinHTTP has no order of importance
     Request *q = calloc(1, sizeof *q);
     if (!q) return 0;
     q->owners = 2;
@@ -231,6 +274,7 @@ uint64_t bm_http_start(const uint8_t *method, size_t mn, const uint8_t *url, siz
     if (bn && bn < MAXDWORD) q->body = malloc(bn);
     q->body_len = (DWORD)bn;
     q->timeout = timeout_ms;
+    q->gentle = gentle != 0;
     bool ok = q->method && q->url && q->headers && (!bn || q->body) && (!_wcsnicmp(q->url, L"https://", 8) || !_wcsnicmp(q->url, L"http://", 7)) && bn < MAXDWORD;
     if (ok && bn) memcpy(q->body, body, bn);
     if (ok) {
@@ -311,20 +355,48 @@ size_t bm_http_take(uint64_t h, uint8_t *out, size_t cap) {
     if (n > cap) n = cap;
     if (n) memcpy(out, q->data + q->taken, n);
     q->taken += n;
-    if (q->taken == q->len) q->len = q->taken = 0;
     ReleaseSRWLockExclusive(&q->lock);
     return n;
 }
-// Waits until there is something to take or the end came, at most `ms`.
-void bm_http_wait(uint64_t h, uint32_t ms) {
-    Request *q = of(h);
+// A range can have headers or a few bytes without enough data to start.
+// Recheck under the producer's lock, including after a short write.
+static bool needs_bytes(Request *q, uint64_t n, bool range) {
+    if (n == 0) return !q->done;
+    return !q->done && q->len - q->taken < n && (!range || !q->status || q->status == 206);
+}
+static bool wait_for_bytes(Request *q, uint64_t n, uint32_t ms, bool range) {
     ULONGLONG until = GetTickCount64() + ms;
     AcquireSRWLockExclusive(&q->lock);
-    while (!q->done && q->len == q->taken) {
+    while (needs_bytes(q, n, range)) {
         ULONGLONG now = GetTickCount64();
-        if (now >= until || !SleepConditionVariableSRW(&q->news, &q->lock, (DWORD)(until - now), 0)) break;
+        if (now >= until) break;
+        DWORD left = (DWORD)(until - now);
+        if (!range) {
+            if (!SleepConditionVariableSRW(&q->news, &q->lock, left, 0)) break;
+            continue;
+        }
+        ++q->watching;
+        AcquireSRWLockExclusive(&choice_lock);
+        ReleaseSRWLockExclusive(&q->lock);
+        bool woke = seen == choice && SleepConditionVariableSRW(&choice_news, &choice_lock, left, 0);
+        bool changed = seen != choice;
+        seen = choice;
+        ReleaseSRWLockExclusive(&choice_lock);
+        AcquireSRWLockExclusive(&q->lock);
+        --q->watching;
+        if (!woke || changed) break;
     }
+    bool pending = needs_bytes(q, n, range);
     ReleaseSRWLockExclusive(&q->lock);
+    return pending;
+}
+
+// Waits until there is something to take or the end came, at most `ms`.
+void bm_http_wait(uint64_t h, uint32_t ms) {
+    wait_for_bytes(of(h), 1, ms, false);
+}
+int32_t bm_http_pending(uint64_t h, uint64_t n, uint32_t ms) {
+    return wait_for_bytes(of(h), n, ms, true);
 }
 void bm_http_drop(uint64_t h) {
     Request *q = of(h);
@@ -570,7 +642,7 @@ size_t bm_os_version(uint8_t *out, size_t cap) {
 
 typedef struct Staged Staged;
 typedef struct {
-    HANDLE h;
+    _Atomic(HANDLE) h; // first published by the writer for a new song
     Staged *staged;
     CONDITION_VARIABLE staged_done;
     wchar_t *folder, name[46];
@@ -733,7 +805,36 @@ static uint64_t length_of(HANDLE h) { LARGE_INTEGER n; return GetFileSizeEx(h, &
 
 #define ALL_MAY (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
 
-// Opens or makes a file; 0 when that can not be. `afresh` puts a new one in its place.
+// No cache file was found. Let the same writer that receives the first bytes
+// create it. Its queue puts this step before writes and later clear requests.
+static void create_song(Job *j) {
+    File *f = j->file;
+    if (make_folder(f->folder))
+        f->h = CreateFileW(j->folder, GENERIC_READ | GENERIC_WRITE, ALL_MAY, NULL, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    // A different open might have created its own file in the meantime.
+    if (f->h == INVALID_HANDLE_VALUE) f->refused = true;
+}
+
+// A true result transfers the path to the queue. Existing files and any
+// inconclusive lookup still take the ordinary open path.
+static bool defer_new(File *f, wchar_t *path) {
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return false;
+    DWORD e = GetLastError();
+    if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) return false;
+    Job *j = calloc(1, sizeof *j);
+    if (!j) return false;
+    j->file = f;
+    j->folder = path; // this job owns the full path
+    j->run = create_song;
+    f->owners++;
+    if (later(j)) return true;
+    f->owners--;
+    free(j);
+    return false;
+}
+
+// Existing songs are ready for reads on return. A new file can report a
+// zero length until the writer reaches it. Replacements stay synchronous.
 uint64_t bm_disk_open(const uint8_t *folder, size_t fn, const uint8_t *name, size_t nn, uint64_t most, int32_t afresh) {
     File *f = calloc(1, sizeof *f);
     if (!f) return 0;
@@ -741,10 +842,13 @@ uint64_t bm_disk_open(const uint8_t *folder, size_t fn, const uint8_t *name, siz
     f->h = INVALID_HANDLE_VALUE;
     f->folder = wide(folder, fn);
     f->most = most;
-    if (f->folder && f->folder[0] && our_name(name, nn, f->name) && make_folder(f->folder)) {
+    if (f->folder && f->folder[0] && our_name(name, nn, f->name)) {
         wchar_t *p = in_folder(f->folder, f->name);
-        if (p && afresh) DeleteFileW(p);
-        if (p) f->h = CreateFileW(p, GENERIC_READ | GENERIC_WRITE, ALL_MAY, NULL, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (p && !afresh && defer_new(f, p)) return (uint64_t)(uintptr_t)f;
+        if (p && (!afresh || make_folder(f->folder))) {
+            if (afresh) DeleteFileW(p);
+            f->h = CreateFileW(p, GENERIC_READ | GENERIC_WRITE, ALL_MAY, NULL, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        }
         free(p);
     }
     if (f->h == INVALID_HANDLE_VALUE) { close_file(f); return 0; }
@@ -753,7 +857,10 @@ uint64_t bm_disk_open(const uint8_t *folder, size_t fn, const uint8_t *name, siz
     return (uint64_t)(uintptr_t)f;
 }
 static File *file_of(uint64_t h) { return (File *)(uintptr_t)h; }
-uint64_t bm_disk_length(uint64_t h) { return length_of(file_of(h)->h); }
+uint64_t bm_disk_length(uint64_t h) {
+    HANDLE file = file_of(h)->h;
+    return file == INVALID_HANDLE_VALUE ? 0 : length_of(file);
+}
 
 // 1 when all of `out` was filled.
 static bool get_all(HANDLE h, uint64_t at, uint8_t *out, size_t n) {

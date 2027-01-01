@@ -791,32 +791,30 @@ fn cover(mut v: ui.View<Msg>, look: Look, key: str, url: view str, name: str, si
         return
     }
     let c = look.covers.get(url, size > 64.0)
-    let st = v.style(ui.Style { radius, clip_children: true, bg: .Some(ink(0x1d1617)) })
-    v.stack(key, ui.Box { w: px(size), h: px(size), style: st }) { v =>
+    // Paint the background on the cover itself, just as for Liked Songs.
+    let st = if c.is_none() && url.is_empty() {
+        // Its own first letter on a red of its own.
+        let n: u64 = 7
+        for i in 0..name.len() { n = (n * 31 + name.byte(i).to_u64()) % 997 }
+        let deep = [0x5c0a18u32, 0x7a0d1f, 0x3d0a14, 0x8a1226, 0x4a1020, 0x2c0c12][n % 6]
+        let lit = [0xc1122fu32, 0xe0383f, 0x8a1230, 0xd9502f, 0xa3123f, 0x7a1a24][n / 6 % 6]
+        ui.Style { radius, clip_children: true, gradient: .Some(ui.Gradient { from: ink(lit), to: ink(deep), vertical: true }) }
+    } else { ui.Style { radius, clip_children: true, bg: .Some(ink(0x1d1617)) } }
+    v.col(key, ui.Box { w: px(size), h: px(size), align: .Center, justify: .Center, style: v.style(st) }) { v =>
         v.decorative()
         if !c.is_none() {
             v.image("i", ui.Size { w: size, h: size }, c)
         } else if url.is_empty() {
-            // Its own first letter on a red of its own.
-            let n: u64 = 7
-            for i in 0..name.len() { n = (n * 31 + name.byte(i).to_u64()) % 997 }
-            let deep = [0x5c0a18u32, 0x7a0d1f, 0x3d0a14, 0x8a1226, 0x4a1020, 0x2c0c12][n % 6]
-            let lit = [0xc1122fu32, 0xe0383f, 0x8a1230, 0xd9502f, 0xa3123f, 0x7a1a24][n / 6 % 6]
-            v.rect("g", ui.Box { h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(lit), to: ink(deep), vertical: true }) }) })
             if size >= 32.0 {
                 let end = name.floor_char_boundary(std.num.min(4, name.len()))
                 let first: str = ""
                 for ch in name[0..end].chars() {
                     if first.is_empty() { std.text.push_char(mut first, ch) }
                 }
-                v.col("c", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
-                    v.text("l", first, v.style(ui.Style { color: .Some(white(0.92)), font: font_of(first, ui.Font.aligned(size * 0.5, TITLES, .Center)) }))
-                }
+                v.text("l", first, v.style(ui.Style { color: .Some(white(0.92)), font: font_of(first, ui.Font.aligned(size * 0.5, TITLES, .Center)) }))
             }
         } else {
-            v.col("c", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
-                symbol(mut v, look.way(), "n", "music.note", size * 0.5, size * 0.3, 1, white(0.12))
-            }
+            symbol(mut v, look.way(), "n", "music.note", size * 0.5, size * 0.3, 1, white(0.12))
         }
     }
 }

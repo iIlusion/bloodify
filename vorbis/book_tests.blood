@@ -147,6 +147,78 @@ test "a lattice and a list of vectors" {
     assert parse(list)?.vectors == want.to_vec()
 }
 
+test "lattices with one digit, only one value or an incomplete final row" {
+    for dims in [1u64, 2, 4] {
+        for running in 0..2 {
+            let p = Pen {}
+            put_lengths(mut p, dims, [2, 2, 2, 3, 3])
+            put(mut p, 1, 4)
+            put(mut p, MINUS_ONE, 32)
+            put(mut p, HALF, 32)
+            put(mut p, 4, 4)
+            put(mut p, running, 1)
+            let side: u64 = if dims == 1 { 5 } else if dims == 2 { 2 } else { 1 }
+            for n in 0..side { put(mut p, 4 * n + 1, 5) }
+            let book = parse(p)?
+            assert book.vectors.len() == 5 * dims
+            for i in 0..5 {
+                let rest = i
+                let last: f32 = 0.0
+                for j in 0..dims {
+                    let x = (rest % side).to_f32() * 2.0 - 0.5 + last
+                    assert book.vectors[i * dims + j] == x
+                    rest /= side
+                    if running == 1 { last = x }
+                }
+            }
+        }
+    }
+}
+
+test "an explicit list needs the bits for its last value" {
+    let p = Pen {}
+    put_lengths(mut p, 2, [1, 1])
+    put(mut p, 2, 4)
+    put(mut p, MINUS_ONE, 32)
+    put(mut p, HALF, 32)
+    put(mut p, 7, 4)
+    put(mut p, 0, 1)
+    for n in [0u64, 2, 4] { put(mut p, n, 8) }
+    assert refused(p) == .Some(.BadSetup)
+    put(mut p, 6, 8)
+    let want: [f32; 4] = [-1.0, 0.0, 1.0, 2.0]
+    assert parse(p)?.vectors == want.to_vec()
+}
+
+test "one residue row matches a live row next to a silent one, even at an early end" {
+    let books: Vec<Book> = [
+        Book { dims: 2, entries: 4, root: 2, table: [2, 258, 514, 770] },
+        Book { dims: 2, entries: 2, root: 1, table: [1, 257], vectors: [1.0, 2.0, 3.0, 4.0] },
+    ]
+    let r = Residue {
+        kind: 1, from: 1, to: 7, size: 2, classes: 2, class_book: 0, passes: 2,
+        books: [1, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, 1, NONE, NONE, NONE, NONE, NONE, NONE],
+    }
+    // Classes 1, 0, 0. The first two runs come on pass zero, the last on pass one.
+    let data: Vec<u8> = [78]
+    data.resize_u8(1 + SPARE, 0)
+    for end in 0..8 {
+        let b = Bits { pos: 0, end }
+        let other = b
+        let one: Vec<f32> = Vec.filled(8, 0.0)
+        let two: Vec<f32> = Vec.filled(16, 0.0)
+        let kinds: Vec<u8> = []
+        assert read_detail(r, books, data, mut b, [true], 8, mut kinds, mut one) == 7
+        assert read_detail(r, books, data, mut other, [true, false], 8, mut kinds, mut two) == 7
+        assert b.pos == other.pos
+        for i in 0..8 { assert one[i] == two[i] && two[i + 8] == 0.0 }
+        if end == 7 {
+            let want: [f32; 8] = [0.0, 3.0, 4.0, 3.0, 4.0, 1.0, 2.0, 0.0]
+            assert b.pos == 7 && one == want.to_vec()
+        }
+    }
+}
+
 test "a few bytes can't ask for endless memory" {
     // 2^23 codes of length 23, in one run.
     let p = Pen {}

@@ -74,6 +74,12 @@ priv layer TestRanges: Web {
         packet.len()
     }
     fn wait(_h: u64, _ms: u32) { assert false }
+    fn priority() {}
+    fn pending(h: u64, n: u64, ms: u32) -> bool {
+        if n == 0 { assert ms == 16 && h >= 9 && h <= 19; return h == 18 || h == 19 }
+        assert n == OWN_HEADER + 4 && ms == 16 && (h == 1 || h == 17)
+        h == 17
+    }
     fn why(_h: u64) -> str { "" }
     fn drop(_h: u64) {}
     fn talk(_url: str) -> u64 { 0 }
@@ -93,6 +99,36 @@ priv fn small_stream() -> Song fails { Error } {
         failures: 0, calm_until: 0, broken: .None, disk: 0, marks: [], begun: false, fill: .None,
         fill_bytes: [], fill_next: 0, fill_failures: 0,
     }
+}
+
+test "a song can wait for a retry only until the first source could make progress" {
+    let g = small_stream()?
+    g.size = 4 * PIECE
+    assert g.retry_delay(25) == 0
+    g.calm_until = 100
+    assert g.retry_delay(25) == 75 && g.retry_delay(100) == 0
+    g.disk = 1
+    assert g.retry_delay(25) == 0
+    g.fill_next = 70
+    assert g.retry_delay(25) == 45 && g.retry_delay(70) == 0
+    g.fill_next = 150
+    assert g.retry_delay(25) == 75
+    let l = Load { h: 1, from: 0, to: PIECE, got: 0 }
+    g.loads = [l]
+    assert g.retry_delay(25) == 0
+    g.loads = []
+    g.fill = .Some(l)
+    assert g.retry_delay(25) == 0
+    g.fill = .None
+    g.marks = [1]
+    assert g.retry_delay(25) == 0
+    g.marks = []
+    note_span(mut g.have, 0, 80)
+    assert g.retry_delay(25) == 0
+    g.at = 80
+    assert g.retry_delay(25) == 75
+    g.at = g.size
+    assert g.retry_delay(25) == 0
 }
 
 test "one fragment starts playback and the second range goes to the requested position" {
@@ -143,13 +179,68 @@ priv layer PendingWrites: Disk {
     fn length(_h: u64) -> u64 { 0 }
     fn get(_h: u64, _at: u64, mut _out: [u8]) -> bool { false }
     fn prepare(_h: u64, _at: u64, _n: u64) -> bool { true }
-    fn put(_h: u64, _at: u64, _data: [u8], _mark_at: u64, _mark: [u8]) -> bool { false }
+    // Handle 2 accepts a queued write but cannot supply a read yet.
+    fn put(h: u64, _at: u64, _data: [u8], _mark_at: u64, _mark: [u8]) -> bool { h == 2 }
     fn state(_h: u64) -> DiskState { .Busy }
     fn close(_h: u64) {}
     fn note(_name: str) -> Vec<u8> { [] }
     fn put_note(_name: str, _data: [u8]) {}
     fn size() -> u64 { 0 }
     fn clear() {}
+}
+
+priv fn feed_test_range(mut g: Song, from: u64) needs { Web, Disk, Journal, std.sys.Clock } {
+    let l = Load { h: 2, from, to: from + LOAD_MOST, got: LOAD_MOST }
+    g.fill = .Some(l)
+    let bytes: Vec<u8> = Vec.filled(LOAD_MOST, 42)
+    g.cipher.apply(from, mut bytes)
+    g.fill_bytes = bytes
+    assert fill_go_on(mut g, l) == 50 && g.fill is .None
+}
+
+test "a cache fill supplies only nearby music and releases it after the reader moves on" {
+    provide { std.sys.Host, TestRanges, PendingWrites, Journal.Quiet } {
+        let g = small_stream()?
+        disk_new(mut g, 24 * PIECE)
+        g.disk = 2
+        g.begun = true
+        g.at = 2 * PIECE
+        let partial = Load { h: 2, from: 2 * PIECE, to: 6 * PIECE, got: 53 }
+        g.fill_bytes = Vec.filled(53, 0)
+        g.fill = .Some(partial)
+        assert fill_go_on(mut g, partial) > 0 && g.held() == 0 && g.cached == 0
+        feed_test_range(mut g, 2 * PIECE)
+        feed_test_range(mut g, 6 * PIECE)
+        assert g.cached == 2 * LOAD_MOST
+        if std.os.target() is .Windows {
+            assert g.buffered() == PIECE + LOAD_MOST
+            assert g.held() == g.buffered()
+            assert g.pieces[2][0] == 42 && g.pieces[6][PIECE - 1] == 42
+        } else { assert g.held() == 0 }
+        g.seek(12 * PIECE)
+        assert g.held() == 0 && g.cached == 2 * LOAD_MOST
+        g.close()
+    }
+}
+
+test "prefetch leaves a parked song and a pending foreground range alone" {
+    provide { std.sys.Host, TestRanges, PendingWrites, Journal.Quiet } {
+        let g = small_stream()?
+        disk_new(mut g, 24 * PIECE)
+        g.disk = 2
+        feed_test_range(mut g, 0)
+        assert g.held() == 0
+        g.at = LOAD_MOST
+        g.begun = true
+        g.loads.push(Load { h: 2, from: LOAD_MOST, to: 2 * LOAD_MOST, got: 0 })
+        feed_test_range(mut g, LOAD_MOST)
+        assert g.held() == 0 && g.loads.len() == 1
+        g.at = 2 * LOAD_MOST
+        g.after_head = 14 * PIECE
+        feed_test_range(mut g, 2 * LOAD_MOST)
+        assert g.held() == 0 && g.cached == 3 * LOAD_MOST
+        g.close()
+    }
 }
 
 test "slow disk writes delay background fetches but never the reader" {
@@ -177,6 +268,55 @@ test "the profile already requested returns its name without a second GET" {
         let p = Profile { query: name_query("me"), h: 3 }
         assert !p.runs()
         assert s.profile_name(p)? == "River"
+    }
+}
+
+test "an interrupted song reuses its first request and enters the cache only on success" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        let g = small_stream()?
+        let o = Opened { uri: g.track.uri, quality: .High, track: g.track.clone(), file: File { id: g.file, format: 1 } }
+        let r = requested(move g, move o, [])
+        assert r.stage is .Bytes { first, .. } && first == 1
+        assert !s.song_pending(mut r)? && s.opened.is_empty()
+        // Only the original handle returns a valid partial response.
+        let .Bytes { song, opened: item, checked, first, until } = move r.stage else { fail Error.NoApp }
+        song.addresses = ["https://unit.invalid/"]
+        let r = SongRequest { stage: .Bytes { song, opened: item, checked, first, until } }
+        let opened = s.finish_song(move r)?
+        assert opened.buffered() == 4 && opened.loads.len() == 1 && opened.loads[0].h == 1
+        assert s.opened.len() == 1
+        opened.close()
+        let .Some(old) = (try s.opened.remove(0)).ok() else { fail Error.NoApp }
+        let pending = SongRequest { stage: .Bytes { song: small_stream()?, opened: old, checked: [], first: 17, until: std.sys.Clock.now() + START_MOST } }
+        assert s.song_pending(mut pending)?
+        pending.drop()
+        assert s.opened.is_empty()
+    }
+}
+
+test "opening can stop while either the catalogue or the address is still arriving" {
+    provide { std.sys.Host, TestRanges, TestVault, Disk.None, Journal.Quiet } {
+        let s = session_new(Config {}, Credential { user: "me", form: 1, secret: std.Redacted.new([]) }, "", .None, 0)
+        defer Session.close(move s)
+        s.servers.push("unit.invalid")
+        s.client_token = .Some(Token { text: std.Redacted.new("test"), until: std.u64.MAX })
+        s.access_token = .Some(Token { text: std.Redacted.new("test"), until: std.u64.MAX })
+        let t = Uri.parse("spotify:track:0000000000000000000001")?
+        let r = s.start_song(t, .High, true)?
+        assert r.stage is .Metadata { page, .. } && page.handles == [9]
+        assert (try s.song_pending(mut r)) is .Err(.NotFound { .. })
+        r.drop()
+        let slow = SongRequest { stage: .Metadata { uri: t, quality: .High, streaming: true, page: Reading { handles: [18] } } }
+        assert s.song_pending(mut slow)?
+        slow.drop()
+        let g = small_stream()?
+        let o = Opened { uri: t, quality: .High, track: g.track.clone(), file: File { id: g.file, format: 1 } }
+        let later = SongRequest { stage: .Address { song: g, opened: o, checked: [], h: 19 } }
+        assert s.song_pending(mut later)?
+        later.drop()
+        assert s.opened.is_empty()
     }
 }
 

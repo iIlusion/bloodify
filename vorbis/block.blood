@@ -24,14 +24,17 @@ priv struct Work {
     frames: Vec<f32>
 }
 
-priv fn new_work(channels: u64, long: u64) -> Work {
+priv fn new_work(s: Setup) -> Work {
+    let channels = s.channels
+    let long = s.halves[1]
+    let zero = s.floors.any({ f => f is .Zero(_) })
     Work {
         channels,
         tails: many(channels, long / 2),
         quiet: Vec.filled(channels, true),
         points: Vec.filled(channels * POINTS, 0),
-        pairs: Vec.filled(channels * PAIRS, 0.0),
-        loudness: Vec.filled(channels, 0.0),
+        pairs: if zero { Vec.filled(channels * PAIRS, 0.0) } else { [] },
+        loudness: if zero { Vec.filled(channels, 0.0) } else { [] },
         sounding: Vec.filled(channels, false),
         coded: Vec.filled(channels, false),
         live: Vec.filled(channels, false),

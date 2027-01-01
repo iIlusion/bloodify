@@ -23,6 +23,7 @@ priv struct Job { uri: str, rows: Vec<There>, marks: Vec<str>, at: u64, refresh:
 struct Desk {
     config: librespot.Config
     pending: Vec<ToLibrary> = []
+    starting: Vec<(str, librespot.SongRequest)> = []
     /// Everything read about songs so far.
     songs: Known = Known {}
     /// The playlists that were opened, as Spotify has them.
@@ -213,7 +214,7 @@ priv fn Desk.open_pending(mut d: Desk, mut s: librespot.Session, inbox: std.sync
         d.receive(inbox)
         let .Some(x) = d.at_break() else { return true }
         match move x {
-            .Errand(e) => d.run(mut s, move e, deck)
+            .Errand(e) => d.run(mut s, move e, deck, inbox)
             .Quit => return false
             _ => {}
         }
@@ -252,6 +253,7 @@ priv fn Desk.await_graph(mut d: Desk, mut s: librespot.Session, mut page: libres
 
 /// Works for the window and the player until it is over.
 priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channel<ToLibrary>, news: std.sync.Channel<News>, deck: std.sync.Channel<ToPlayer>, wake: () -> ()) -> After needs { librespot.World } {
+    defer d.drop_requests()
     if !d.open_pending(mut s, inbox, deck) { return .Quit }
     let me = s.account().user
     let name = try {
@@ -304,7 +306,7 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
             if x is .Quit { return .Quit }
             if x is .Ask(.SignOut) { return .SignedOut }
             match move x {
-                .Errand(e) => d.run(mut s, move e, deck)
+                .Errand(e) => d.run(mut s, move e, deck, inbox)
                 .Ask(a) => d.answer(mut s, a, news, inbox, deck)
                 .Forget { lists, songs } => d.forget(lists, songs)
                 .First(_) | .Quit => {}
@@ -446,7 +448,10 @@ priv fn Desk.queue(mut d: Desk, move m: ToLibrary) {
         }
         return
     }
+    let stop = m is .Quit
+    let at = d.pending.len()
     d.pending.push(move m)
+    if stop && at > 0 { d.pending.swap(0, at) }
 }
 
 /// What to do next: songs for the player first, then changes and questions in their order.
@@ -465,10 +470,65 @@ fn Desk.pick(mut d: Desk) -> Option<ToLibrary> {
     .Some(x)
 }
 
-priv fn Desk.run(mut d: Desk, mut s: librespot.Session, move e: Errand, deck: std.sync.Channel<ToPlayer>) needs { librespot.World } {
+priv fn Desk.drop_requests(mut d: Desk) needs { librespot.Web, librespot.Disk } {
+    while !d.starting.is_empty() {
+        let .Some((_, r)) = (try d.starting.remove(d.starting.len() - 1)).ok() else { break }
+        r.drop()
+    }
+}
+
+priv fn Desk.delayed(mut d: Desk, uri: str) -> Option<librespot.SongRequest> {
+    let i = d.starting.find_index({ p => p.0 == uri }) ?? return .None
+    let .Some((_, r)) = (try d.starting.remove(i)).ok() else { return .None }
+    .Some(move r)
+}
+
+/// Keep at most as many postponed lookups as the player can park.
+/// Only evict after checking whether the next choice is a paused lookup.
+priv fn Desk.make_room(mut d: Desk, deck: std.sync.Channel<ToPlayer>) needs { librespot.Web, librespot.Disk } {
+    if d.starting.len() <= PARKED_MOST { return }
+    let .Some((uri, old)) = (try d.starting.remove(0)).ok() else { return }
+    old.drop()
+    if d.pending.find_index({ x => x is .Errand(.Open(u)) && u == uri }) is .Some(i) {
+        let _ = (try d.pending.remove(i)).ok()
+    }
+    let _ = deck.try_send(.Cancelled(uri))
+}
+
+/// A click can overtake a slow restore or preview, keeping its existing request.
+priv fn Desk.wait_for_song(mut d: Desk, mut s: librespot.Session, uri: str, move r: librespot.SongRequest, inbox: std.sync.Channel<ToLibrary>) -> Option<librespot.SongRequest> needs { librespot.World } fails { librespot.Error } {
+    // Windows can wake a pending request for a new choice or Quit. Keep
+    // the short timeout on hosts that have to check the inbox themselves.
+    let ms: u32 = if std.os.target() is .Windows { 100 } else { 16 }
+    while s.song_pending(mut r, ms)? {
+        if inbox.len() == 0 { continue }
+        let first = ""
+        loop {
+            let .Some(m) = std.Result.ok(inbox.try_recv()) else { break }
+            if m is .First(u) { first = u.clone() }
+            d.queue(move m)
+        }
+        if !d.pending.is_empty() && d.pending[0] is .Quit { r.drop(); return .None }
+        if first != "" && first != uri && d.pending.any({ x => x is .Errand(.Open(u)) && u == first }) {
+            d.starting.push((uri.clone(), move r))
+            d.pending.push(.Errand(.Open(uri.clone())))
+            return .None
+        }
+    }
+    .Some(move r)
+}
+
+priv fn Desk.run(mut d: Desk, mut s: librespot.Session, move e: Errand, deck: std.sync.Channel<ToPlayer>, inbox: std.sync.Channel<ToLibrary>) needs { librespot.World } {
     match move e {
         .Open(uri) => {
-            let out: ToPlayer = try { .Opened { uri: uri.clone(), song: s.song(librespot.Uri.parse(uri)?, .High, true)? } } catch { x => {
+            let out: ToPlayer = try {
+                let start = if move d.delayed(uri) is .Some(p) { p } else {
+                    d.make_room(deck)
+                    s.start_song(librespot.Uri.parse(uri)?, .High, true)?
+                }
+                let .Some(ready) = d.wait_for_song(mut s, uri, move start, inbox)? else { return }
+                .Opened { uri: uri.clone(), song: s.finish_song(move ready)? }
+            } catch { x => {
                 if x is .KeyRefused && s.account_refused() && !d.tried.contains(uri) {
                     d.tried.push(uri.clone())
                     d.refusals += 1

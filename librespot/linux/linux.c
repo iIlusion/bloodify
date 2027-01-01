@@ -664,8 +664,13 @@ size_t bm_http_take(uint64_t h, uint8_t *out, size_t cap) {
     return n;
 }
 
-void bm_http_wait(uint64_t h, uint32_t ms) {
-    if (!h) return;
+// For a range, stop on a non-206 status. With n == 0 wait for completion.
+static bool needs_bytes(BMHttp *q, uint64_t n, bool range) {
+    if (n == 0) return !q->done;
+    return !q->done && q->resp_body.len - q->taken < n && (!range || !q->status || q->status == 206);
+}
+static bool wait_for_bytes(uint64_t h, uint64_t n, uint32_t ms, bool range) {
+    if (!h) return false;
     BMHttp *q = (BMHttp *)(uintptr_t)h;
     struct timespec end;
     clock_gettime(CLOCK_MONOTONIC, &end);
@@ -673,10 +678,19 @@ void bm_http_wait(uint64_t h, uint32_t ms) {
     end.tv_nsec += (long)(ms % 1000) * 1000000L;
     if (end.tv_nsec >= 1000000000L) { end.tv_sec += 1; end.tv_nsec -= 1000000000L; }
     pthread_mutex_lock(&q->mu);
-    while (!q->done && q->resp_body.len == q->taken) {
+    while (needs_bytes(q, n, range)) {
         if (pthread_cond_timedwait(&q->cond, &q->mu, &end) == ETIMEDOUT) break;
     }
+    bool pending = needs_bytes(q, n, range);
     pthread_mutex_unlock(&q->mu);
+    return pending;
+}
+
+void bm_http_wait(uint64_t h, uint32_t ms) {
+    wait_for_bytes(h, 1, ms, false);
+}
+int32_t bm_http_pending(uint64_t h, uint64_t n, uint32_t ms) {
+    return wait_for_bytes(h, n, ms, true);
 }
 
 void bm_http_drop(uint64_t h) {
