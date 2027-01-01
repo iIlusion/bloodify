@@ -172,6 +172,7 @@ priv fn run(controlled: bool, move mode: Mode, each: (u64, State) -> bool) -> u8
         if !quiet && !(std.os.target() is .Windows) { MacWindow.leave() }
         let _ = deck.try_send(.Quit)
         let _ = library.try_send(.Quit)
+        librespot.Web.priority()
         let _ = screen.try_send(.Quit)
         let _ = solo.try_send(.Quit)
         std.sync.Channel.close(chores)

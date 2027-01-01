@@ -230,7 +230,7 @@ priv fn Deck.hush(mut d: Deck, ring: std.sync.Mutex<Ring>) needs { sound.Mac } {
     ring.with { mut r => r.anew(d.turn) }
 }
 
-priv fn Deck.ask(mut d: Deck, uri: str, errands: std.sync.Channel<ToLibrary>, first: bool = false) {
+priv fn Deck.ask(mut d: Deck, uri: str, errands: std.sync.Channel<ToLibrary>, first: bool = false) needs { librespot.Web } {
     if uri.starts_with("file:") || d.parked.any({ p => p.uri == uri }) { return }
     if !d.asked.contains(uri) {
         // While skipping, a new open still waits for CALM. A request already
@@ -240,7 +240,10 @@ priv fn Deck.ask(mut d: Deck, uri: str, errands: std.sync.Channel<ToLibrary>, fi
         let _ = errands.try_send(.Errand(.Open(uri.clone())))
     }
     // A click can promote an earlier hover or a song prepared for the queue without opening it twice.
-    if first && d.asked.len() > 1 { let _ = errands.try_send(.First(uri.clone())) }
+    if first && d.asked.len() > 1 {
+        let _ = errands.try_send(.First(uri.clone()))
+        librespot.Web.priority()
+    }
 }
 
 /// `ms` after `t`; 0 is never.

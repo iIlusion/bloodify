@@ -14,6 +14,7 @@ pub shareable extern service MacCalls {
     priv fn http_take(h: u64, mut out: [u8]) -> u64 = "bm_http_take"
     priv fn http_wait(h: u64, ms: u32) = "bm_http_wait"
     priv fn http_pending(h: u64, n: u64, ms: u32) -> i32 = "bm_http_pending"
+    priv fn http_priority() = "bm_http_priority"
     priv fn http_drop(h: u64) = "bm_http_drop"
     priv fn ws_start(url: [u8]) -> u64 = "bm_ws_start"
     priv fn ws_size(h: u64) -> i64 = "bm_ws_size"
@@ -69,6 +70,8 @@ pub shareable service Web {
     fn wait(h: u64, ms: u32);
     /// Wait up to `ms` for the first `n` bytes of a range or, with 0, for a whole reply.
     fn pending(h: u64, n: u64, ms: u32) -> bool;
+    /// Wake a pending song lookup so the player can check its inbox.
+    fn priority();
     /// Why it failed.
     fn why(h: u64) -> str;
     /// Ends it if it still runs, and forgets it.
@@ -129,6 +132,7 @@ pub layer Web.Mac: Web needs { MacCalls } {
     }
     fn wait(h: u64, ms: u32) { MacCalls.http_wait(h, ms) }
     fn pending(h: u64, n: u64, ms: u32) -> bool { MacCalls.http_pending(h, n, ms) != 0 }
+    fn priority() { if std.os.target() is .Windows { MacCalls.http_priority() } }
     fn why(h: u64) -> str {
         let b: [u8; 512] = [0; 512]
         let n = MacCalls.http_why(h, mut b)

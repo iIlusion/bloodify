@@ -74,6 +74,7 @@ priv layer TestRanges: Web {
         packet.len()
     }
     fn wait(_h: u64, _ms: u32) { assert false }
+    fn priority() {}
     fn pending(h: u64, n: u64, ms: u32) -> bool {
         if n == 0 { assert ms == 16 && h >= 9 && h <= 19; return h == 18 || h == 19 }
         assert n == OWN_HEADER + 4 && ms == 16 && (h == 1 || h == 17)

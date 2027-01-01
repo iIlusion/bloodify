@@ -497,7 +497,10 @@ priv fn Desk.make_room(mut d: Desk, deck: std.sync.Channel<ToPlayer>) needs { li
 
 /// A click can overtake a slow restore or preview, keeping its existing request.
 priv fn Desk.wait_for_song(mut d: Desk, mut s: librespot.Session, uri: str, move r: librespot.SongRequest, inbox: std.sync.Channel<ToLibrary>) -> Option<librespot.SongRequest> needs { librespot.World } fails { librespot.Error } {
-    while s.song_pending(mut r)? {
+    // Windows can wake a pending request for a new choice or Quit. Keep
+    // the short timeout on hosts that have to check the inbox themselves.
+    let ms: u32 = if std.os.target() is .Windows { 100 } else { 16 }
+    while s.song_pending(mut r, ms)? {
         if inbox.len() == 0 { continue }
         let first = ""
         loop {

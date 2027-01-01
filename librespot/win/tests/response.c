@@ -24,7 +24,43 @@ static DWORD WINAPI read_headers(void *ptr) {
     return 0;
 }
 
+static DWORD WINAPI wait_for_choice(void *ptr) {
+    return bm_http_pending((uintptr_t)ptr, 171, 5000);
+}
+
+static int check_choice(void) {
+    Request q = {0};
+    q.status = 206;
+    q.len = 170;
+    HANDLE listener = CreateThread(NULL, 0, wait_for_choice, &q, 0, NULL);
+    if (!listener) return 25;
+    ULONGLONG until = GetTickCount64() + 3000;
+    for (;;) {
+        AcquireSRWLockExclusive(&q.lock);
+        bool waiting = q.watching != 0;
+        ReleaseSRWLockExclusive(&q.lock);
+        if (waiting || GetTickCount64() >= until) break;
+        Sleep(1);
+    }
+    // An input wake lets the caller recheck the queue. It must not make
+    // the response look ready or discard its already published bytes.
+    bm_http_priority();
+    DWORD result = 0;
+    bool woke = WaitForSingleObject(listener, 2000) == WAIT_OBJECT_0;
+    bool ok = woke && GetExitCodeThread(listener, &result) && result == 1;
+    if (!woke) WaitForSingleObject(listener, INFINITE);
+    CloseHandle(listener);
+    if (!ok || q.watching || q.taken || q.len != 170 || q.done) return 26;
+    // A selection made between the inbox check and the wait is not lost.
+    ULONGLONG start = GetTickCount64();
+    bm_http_priority();
+    if (!bm_http_pending((uintptr_t)&q, 171, 5000) || GetTickCount64() - start >= 3000) return 27;
+    return 0;
+}
+
 int main(void) {
+    int check = check_choice();
+    if (check) return check;
     Request q = {0};
     uint64_t h = (uintptr_t)&q;
     if (bm_http_ready(h) || !value(h, "unknown", "")) return 1;

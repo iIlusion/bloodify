@@ -123,18 +123,18 @@ pub fn SongRequest.drop(move r: SongRequest) needs { Web, Disk } {
 
 /// Only a single catalogue record is in flight here. The ordinary request
 /// handlers still own the retries, status checks, and rate limits.
-priv fn waiting(r: SongRequest) -> bool needs { Web, std.sys.Clock } {
+priv fn waiting(r: SongRequest, ms: u32) -> bool needs { Web, std.sys.Clock } {
     match r.stage {
-        .Metadata { page, .. } => !page.handles.is_empty() && Web.pending(page.handles[0], 0, 16)
-        .Address { h, .. } => Web.pending(h, 0, 16)
-        .Bytes { first, until, .. } => first != 0 && Web.pending(first, OWN_HEADER + 4, 16) && std.sys.Clock.now() < until
+        .Metadata { page, .. } => !page.handles.is_empty() && Web.pending(page.handles[0], 0, ms)
+        .Address { h, .. } => Web.pending(h, 0, ms)
+        .Bytes { first, until, .. } => first != 0 && Web.pending(first, OWN_HEADER + 4, ms) && std.sys.Clock.now() < until
         .Taken => false
     }
 }
 
 /// The caller may give a more recent Play priority between waits.
-pub fn Session.song_pending(mut s: Session, mut r: SongRequest) -> bool needs { World } fails { Error } {
-    if waiting(r) { return true }
+pub fn Session.song_pending(mut s: Session, mut r: SongRequest, ms: u32 = 16) -> bool needs { World } fails { Error } {
+    if waiting(r, ms) { return true }
     advance_song(mut s, mut r)?
 }
 

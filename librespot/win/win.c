@@ -54,7 +54,33 @@ typedef struct {
     int32_t status;
     wchar_t why[256];
     bool done, dropped, gentle;
+    unsigned watching;
 } Request;
+
+// An opening song waits for the response and a new selection at the same
+// time. No request pointers cross threads here. Ordinary reads and unrelated
+// downloads use their own condition variables exactly as before.
+static SRWLOCK choice_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE choice_news = CONDITION_VARIABLE_INIT;
+static uint64_t choice;
+static _Thread_local uint64_t seen;
+
+void bm_http_priority(void) {
+    AcquireSRWLockExclusive(&choice_lock);
+    ++choice;
+    WakeAllConditionVariable(&choice_news);
+    ReleaseSRWLockExclusive(&choice_lock);
+}
+
+// Always take q->lock before choice_lock. An opener releases q->lock
+// only once it owns choice_lock, so neither type of wake can be missed.
+static void announce(Request *q) {
+    WakeAllConditionVariable(&q->news);
+    if (!q->watching) return;
+    AcquireSRWLockExclusive(&choice_lock);
+    WakeAllConditionVariable(&choice_news);
+    ReleaseSRWLockExclusive(&choice_lock);
+}
 
 static HINTERNET shared(void) {
     static HINTERNET s;
@@ -169,7 +195,7 @@ static bool add_piece(Request *q, HINTERNET r, DWORD *code, DWORD *left) {
     AcquireSRWLockExclusive(&q->lock);
     ok = !q->dropped;
     q->len += n;
-    WakeAllConditionVariable(&q->news);
+    announce(q);
     ReleaseSRWLockExclusive(&q->lock);
     return ok;
 }
@@ -192,7 +218,7 @@ static DWORD WINAPI run_request(void *arg) {
             AcquireSRWLockExclusive(&q->lock);
             q->raw = raw;
             q->status = (int32_t)status;
-            WakeAllConditionVariable(&q->news);
+            announce(q);
             ReleaseSRWLockExclusive(&q->lock);
             DWORD left = 0;
             if (q->gentle && status == 206) {
@@ -211,7 +237,7 @@ static DWORD WINAPI run_request(void *arg) {
     if (code) explain(code, q->why, 256);
     q->done = true;
     if (!q->dropped) under_way--;
-    WakeAllConditionVariable(&q->news);
+    announce(q);
     ReleaseSRWLockExclusive(&q->lock);
     let_go(q);
     return 0;
@@ -343,7 +369,22 @@ static bool wait_for_bytes(Request *q, uint64_t n, uint32_t ms, bool range) {
     AcquireSRWLockExclusive(&q->lock);
     while (needs_bytes(q, n, range)) {
         ULONGLONG now = GetTickCount64();
-        if (now >= until || !SleepConditionVariableSRW(&q->news, &q->lock, (DWORD)(until - now), 0)) break;
+        if (now >= until) break;
+        DWORD left = (DWORD)(until - now);
+        if (!range) {
+            if (!SleepConditionVariableSRW(&q->news, &q->lock, left, 0)) break;
+            continue;
+        }
+        ++q->watching;
+        AcquireSRWLockExclusive(&choice_lock);
+        ReleaseSRWLockExclusive(&q->lock);
+        bool woke = seen == choice && SleepConditionVariableSRW(&choice_news, &choice_lock, left, 0);
+        bool changed = seen != choice;
+        seen = choice;
+        ReleaseSRWLockExclusive(&choice_lock);
+        AcquireSRWLockExclusive(&q->lock);
+        --q->watching;
+        if (!woke || changed) break;
     }
     bool pending = needs_bytes(q, n, range);
     ReleaseSRWLockExclusive(&q->lock);
