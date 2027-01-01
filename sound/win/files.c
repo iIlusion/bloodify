@@ -9,6 +9,16 @@
 #include <wchar.h>
 #include <smmintrin.h>
 
+// Clang sees absolute header paths here. Keep the assertion, line and
+// header name in CRT diagnostics without embedding the build directory.
+#ifndef NDEBUG
+#include <assert.h>
+#define SM_AUDIO_ASSERT(expr) \
+    ((expr) ? (void)0 : _wassert(_CRT_WIDE(#expr), _CRT_WIDE(__FILE_NAME__), __LINE__))
+#define DRFLAC_ASSERT SM_AUDIO_ASSERT
+#define DRMP3_ASSERT SM_AUDIO_ASSERT
+#endif
+
 // AVX2 is part of the Windows build's CPU requirement. Let dr_flac use its
 // SSE4.1 predictor too. Retain the order and precision of the original filters.
 #pragma clang fp contract(off)
