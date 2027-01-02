@@ -371,11 +371,20 @@ pub fn Session.radio(mut s: Session, seed: Uri) -> Vec<Uri> needs { World } fail
     resolve_context(mut s, "spotify:station:${seed.kind.word()}:${seed.id.text()}", doing)?
 }
 
+priv fn autoplay_ask(context: Uri, heard: Vec<Uri>) -> Ask {
+    Ask { method: "POST", path: "/context-resolve/v1/autoplay", kind: "application/x-protobuf", body: autoplay_message(context, heard), extras: false, doing: "reading what goes on after a list" }
+}
+
+/// Let another Play through while waiting for suggestions.
+pub fn Session.autoplay_ahead(mut s: Session, context: Uri, heard: Vec<Uri>) -> Reading needs { World } {
+    read_ahead(mut s, autoplay_ask(context, heard))
+}
+
 /// What Spotify plays when a list is over: songs that go on from `context` (a list, or the song itself where there is none)
 /// and from what was `heard`, the latest last. It knows the account's taste, which a radio does not.
-pub fn Session.autoplay(mut s: Session, context: Uri, heard: Vec<Uri>) -> Vec<Uri> needs { World } fails { Error } {
-    let doing = "reading what goes on after a list"
-    songs_in(ask(mut s, Ask { method: "POST", path: "/context-resolve/v1/autoplay", kind: "application/x-protobuf", body: autoplay_message(context, heard), extras: false, doing: doing.clone() })?, doing)?
+pub fn Session.autoplay(mut s: Session, context: Uri, heard: Vec<Uri>, move reading: Reading = Reading {}) -> Vec<Uri> needs { World } fails { Error } {
+    let a = autoplay_ask(context, heard)
+    songs_in(ask(mut s, a, reading.h)?, a.doing)?
 }
 
 priv fn autoplay_message(context: Uri, heard: Vec<Uri>) -> Vec<u8> {

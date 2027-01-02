@@ -8,6 +8,7 @@ priv layer TestRanges: Web {
             if r.url.contains("/color-lyrics/") { return 8 }
             if r.url.contains("/extended-metadata/") { return 9 }
             if r.url.contains("/profile/v?") { return 10 }
+            if r.url.contains("/context-resolve/v1/autoplay") { return 17 }
             return 3
         }
         if r.headers[0].1.starts_with("bytes=0-") { 1 } else { 2 }
@@ -32,6 +33,10 @@ priv layer TestRanges: Web {
             list.present_uint32(2, 2)
             list.message(5, part.view_of())
             out.push_bytes(list.view_of())
+            return out.len()
+        }
+        if h == 17 && out.is_empty() {
+            out.push_bytes(b"{\"pages\":[{\"tracks\":[{\"uri\":\"spotify:track:0000000000000000000002\"}]}]}")
             return out.len()
         }
         if h == 4 && out.is_empty() {
@@ -512,8 +517,11 @@ test "the home, words and metadata pages keep their place while a song is openin
         let home = s.home_page("", Reading { h: 7, variables: "{}" })?
         assert home.parts == [("Music", "Songs")]
         let t = Uri.parse("spotify:track:0000000000000000000001")?
+        let suggestion = s.autoplay_ahead(t, [t])
+        assert !suggestion.runs() && suggestion.h == 17
         let words = s.lyrics_ahead(t)
         assert !words.runs() && words.h == 8
+        assert s.autoplay(t, [t], move suggestion)? == [Uri.parse("spotify:track:0000000000000000000002")?]
         assert s.lyrics(t, move words)? is .Some(l) && l.timed && l.lines.is_empty()
         let users: Vec<str> = ["u", "v", "u", "w", "x", "y", "z", "other"]
         let profiles = s.people_ahead(users)

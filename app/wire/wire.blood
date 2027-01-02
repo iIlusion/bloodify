@@ -3,7 +3,7 @@
 namespace bloodify.wire
 
 /// Goes up with every change of what is packed here, also of `bloodify.News` and `bloodify.Ask`.
-pub const VERSION: u32 = 6
+pub const VERSION: u32 = 7
 /// The largest message: a list of 30,000 songs is about 7 MB.
 pub const MOST: u64 = 64_000_000
 
@@ -50,15 +50,20 @@ pub struct Loud { pub volume: f32, pub muted: bool }
 @derive(Eq, bind.Pack)
 pub struct Tone { pub on: bool, pub preset: u64, pub preamp: f64, pub bands: Vec<f64> }
 
+/// Confirmed plays flow only from the engine to its pages.
+@derive(bind.Pack)
+pub struct History { pub names: Vec<Named>, pub numbers: Vec<u32> }
+
 /// What changed in what plays; what didn't is left out.
 @derive(bind.Pack)
 pub struct Told {
     pub line: Option<LineTold> = .None
+    pub history: Option<History> = .None
     pub going: Option<Going> = .None
     pub loud: Option<Loud> = .None
     pub tone: Option<Tone> = .None
 }
-pub fn Told.is_empty(t: Told) -> bool { (t.line is .None) && (t.going is .None) && (t.loud is .None) && (t.tone is .None) }
+pub fn Told.is_empty(t: Told) -> bool { (t.line is .None) && (t.history is .None) && (t.going is .None) && (t.loud is .None) && (t.tone is .None) }
 
 /// What the player has to do; loudness and tone follow from what is told.
 @derive(bind.Pack)

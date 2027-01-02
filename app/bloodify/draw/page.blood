@@ -32,6 +32,14 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
     let off = std.f32.min(offset, std.f32.max(height - h, 0.0))
     let light = s.light(look)
     v.stack("main", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+        // The search field stays live while unchanged results can be replayed.
+        let keep = s.place is .Search && s.replays() && !s.rolling && !s.found.busy && !s.found.coming
+        let rows: Option<ui.MemoGroup> = if keep { v.begin_memo("results", stamp([stamp(s.window_stamp(look)), bits(off), if s.lit is .Some(i) { i + 1 } else { 0 }])) } else { .None }
+        if keep && rows is .None {
+            draw_top(mut v, look, s, off, light)
+            draw_scrollbar(mut v, s, height, offset)
+            return
+        }
         // The light falls from the top and goes with the page.
         let deep = if s.place is .List(_) { 1.0 } else { 0.7 }
         let far = std.f32.clamp(1.0 - off / 520.0, 0.0, 1.0)
@@ -122,6 +130,7 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
                 v.rect("l", ui.Box { h: px(2.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BRIGHT)) }) })
             }
         }
+        if move rows is .Some(g) { v.end_memo(move g) }
         if s.asking { draw_asked(mut v, s) }
         draw_top(mut v, look, s, off, light)
         draw_scrollbar(mut v, s, height, offset)

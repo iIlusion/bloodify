@@ -6,6 +6,8 @@ Set-Location "$PSScriptRoot\..\.."
 $version = [regex]::Match([IO.File]::ReadAllText("$PWD\app\bloodify\win\bloodify.c"), '#define VERSION "([^"]+)"').Groups[1].Value
 $mac = [regex]::Match([IO.File]::ReadAllText("$PWD\app\bloodify\build.sh"), 'version=([0-9.]+)').Groups[1].Value
 if (-not $version -or $version -ne $mac) { throw "win/bloodify.c says $version, build.sh says $mac" }
+$built = (Get-Item -LiteralPath 'out\Bloodify\Bloodify.exe').VersionInfo.FileVersion
+if ($built -ne $version) { throw "Bloodify.exe says $built, expected $version. Check programs/package.blood and run build.ps1 again." }
 $nsis = @($env:MAKENSIS, "${env:ProgramFiles(x86)}\NSIS\makensis.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if (-not $nsis) { throw 'NSIS 3 is missing.' }
 

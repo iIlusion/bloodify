@@ -1,12 +1,20 @@
-/// The panel on the right: the queue, or the words of the song.
+/// The panel on the right: now playing, the queue, listening history or lyrics.
 namespace bloodify
 
 fn draw_right(mut v: ui.View<Msg>, look: Look, s: State) {
     if s.right_w() == 0.0 { return }
     v.col("right", ui.Box { w: px(s.right_w()), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x0e0a0b)), clip_children: true }) }) { v => match s.right {
         .Queue => {
-            if s.jam.now is .Some(_) { v.col("card", ui.Box { h: px(s.jam_room()), pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v => draw_jam_card(mut v, look, s, s.right_w() - 24.0) } }
-            draw_queue(mut v, look, s)
+            v.row("tabs", ui.Box { h: px(QUEUE_TABS), align: .Center, gap: 16.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
+                queue_tab(mut v, "queue", "Queue", false, s.history_open)
+                queue_tab(mut v, "recent", "Recently played", true, s.history_open)
+                v.space()
+                icon(mut v, s.way(), "x", "xmark", "Close the panel", 32.0, 12.0, DIM, .Show(.Queue))
+            }
+            if s.history_open { draw_history(mut v, look, s) } else {
+                if s.jam.now is .Some(_) { v.col("card", ui.Box { h: px(s.jam_room()), pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 0.0 } }) { v => draw_jam_card(mut v, look, s, s.right_w() - 24.0) } }
+                draw_queue(mut v, look, s)
+            }
         }
         .Lyrics => draw_words(mut v, look, s, s.right_w(), s.main_h(), 23.0)
         .Now => draw_now(mut v, look, s, s.right_w() - 40.0)
@@ -14,7 +22,7 @@ fn draw_right(mut v: ui.View<Msg>, look: Look, s: State) {
     } }
 }
 
-/// The song that plays: where it comes from, its picture, its words as they are sung, what follows.
+/// The song that plays: where it comes from, its picture, and its words as they are sung.
 fn draw_now(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
     let .Some(song) = s.song_now() else {
         v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => v.text("t", "Nothing plays yet", v.style(type_of(14.0, MEDIUM, FAINT))) }
@@ -38,42 +46,16 @@ fn draw_now(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             heart(mut v, look, s, "like", on, 42.0, 24.0, .LikeNow)
             plus(mut v, look, s, "add", "Add to playlist", 42.0, 24.0, .Adder { songs: [s.play.song ?? 0], x: s.w - s.right_w(), y: s.h * 0.5 })
         }
-        gap(mut v, "g2", 16.0)
         if s.jam.now is .Some(_) {
+            gap(mut v, "jamgap", 16.0)
             draw_jam_card(mut v, look, s, w)
-            gap(mut v, "g4", 16.0)
         }
         if s.words is .Timed(vs) {
+            gap(mut v, "wordsgap", 16.0)
             draw_glimpse(mut v, look, s, vs, song, w)
-            gap(mut v, "g3", 16.0)
         } else if s.words is .Plain(ls) && ls.len() > 0 {
+            gap(mut v, "wordsgap", 16.0)
             draw_glimpse(mut v, look, s, [Verse { ms: 0, words: x.clone() } for x in ls.slice(0, std.num.min(ls.len(), 3))], song, w)
-            gap(mut v, "g3", 16.0)
-        }
-        let theirs = std.num.min(s.jam.line.len(), 3)
-        let led = s.jam_led()
-        let mine = if led { 0 } else { std.num.min(s.queue.mine.len(), 3 - theirs) }
-        let next = if led { 0 } else { mine + std.num.min(s.queue.rest.len(), 3 - theirs - mine) }
-        if next + theirs > 0 {
-            v.col("next", ui.Box { w: px(w), gap: 0.0, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.05)) }) }) { v =>
-                v.row("h", ui.Box { h: px(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
-                    line(mut v, "t", "Next in the queue", .Fill, type_of(15.5, HALF, TEXT))
-                    words_button(mut v, "all", "Open", type_of(14.0, REGULAR, DIM), .Show(.Queue))
-                }
-                for i in 0..theirs { v.row_at("jam", i, ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v => jam_parts(mut v, look, s, s.jam.line[i], 44.0) } }
-                for i in 0..next {
-                    let entry = if i < mine { s.queue.mine[i] } else { s.queue.rest[i - mine] }
-                    let n = s.lib.songs.get(entry.song)
-                    v.row_ix(i, ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
-                        v.on_click(.Line(entry.key))
-                        cover(mut v, look, "c", n.cover, n.album, 44.0, 4.0)
-                        v.col("w", ui.Box { gap: 0.0 }) { v =>
-                            line(mut v, "t", n.name, .Fill, type_of(15.5, REGULAR, TEXT))
-                            line(mut v, "b", n.by, .Fill, type_of(14.0, REGULAR, DIM))
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -97,6 +79,36 @@ fn queue_rows(top: f32, h: f32, n: u64) -> (u64, u64) {
     if h <= 0.0 || top >= h || n == 0 { return (0, 0) }
     let first = if top < 0.0 { ((0.0 - top) / LINE_ROW).to_u64() } else { 0 }
     (std.num.min(first, n), std.num.min(std.f32.ceil((h - top) / LINE_ROW).to_u64(), n))
+}
+
+fn queue_tab(mut v: ui.View<Msg>, key: str, label: str, history: bool, opened: bool) {
+    let active = history == opened
+    v.col(key, ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { v =>
+        v.on_click(.QueueTab(history))
+        gap(mut v, "g", 3.0)
+        v.text("t", label, v.style(type_of(15.5, HALF, if active { TEXT } else { DIM })))
+        v.rect("bar", ui.Box { w: px(32.0), h: px(3.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(if active { ink(BRIGHT) } else { ui.Color.clear() }) }) })
+    }
+}
+
+fn draw_history(mut v: ui.View<Msg>, look: Look, s: State) {
+    let n = s.listened.len()
+    if n == 0 {
+        v.col("empty", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { v =>
+            v.text("title", "No recent songs", v.style(type_of(16.0, HALF, TEXT)))
+            v.text("note", "Play a song to start your history.", v.style(type_of(13.5, REGULAR, DIM)))
+        }
+        return
+    }
+    let top = 8.0 - std.f32.min(s.right_scroll, s.line_most())
+    let (first, end) = queue_rows(top, s.line_h(), n)
+    v.stack("history", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
+        for i in first..end {
+            let e = Entry { song: s.listened[n - 1 - i], key: n - i }
+            draw_line(mut v, look, s, e, top + i.to_f32() * LINE_ROW, .Nowhere)
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { .. } { .Send(wheel(e, ROLL_LINE)) } else { .Pass } }
 }
 
 fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State) {
@@ -147,7 +159,7 @@ fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State) {
         let own = s.line_top(true) - 46.0 - off
         if own > -40.0 && own < h && !(led && asked + after > 0) {
             at_y(mut v, "head1", own, 40.0) { v =>
-                line(mut v, "t", if mine > 0 { "Next in line" } else if rest == 0 { "Nothing after this" } else { s.next_from() }, .Fill, type_of(15.5, HALF, TEXT))
+                line(mut v, "t", if mine > 0 { "Next in line" } else if rest > 0 { s.next_from() } else if s.going_on != 0 { "Finding similar songs…" } else { "Nothing after this" }, .Fill, type_of(15.5, HALF, TEXT))
                 if mine > 0 { pill_small(mut v, "clear", "Clear", .Act(.Unline)) }
             }
         }
@@ -185,6 +197,7 @@ fn draw_line(mut v: ui.View<Msg>, look: Look, s: State, e: Entry, y: f32, goal: 
     let up = std.f32.max(0.0 - y, 0.0)
     v.col_at("line", e.key, ui.Box { h: px(std.f32.max(y, 0.0) + LINE_ROW - up), pad: ui.Insets { left: 12.0, top: std.f32.max(y, 0.0), right: 8.0, bottom: 0.0 } }) { v =>
         v.row("r", ui.Box { h: px(LINE_ROW), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(if hot { white(0.07) } else { ui.Color.clear() }), border_w: if goal == .Line(e.key) { 1.0 } else { 0.0 }, border: .Some(ink(BRIGHT)) }) }) { v =>
+            if s.history_open { v.on_click(.PlaySong(e.song)) }
             cover(mut v, look, "c", song.cover, song.album, 40.0, 4.0)
             v.col("w", ui.Box { gap: 0.0 }) { v =>
                 line(mut v, "t", song.name, .Fill, type_of(14.5, REGULAR, TEXT))
@@ -193,7 +206,9 @@ fn draw_line(mut v: ui.View<Msg>, look: Look, s: State, e: Entry, y: f32, goal: 
                     line(mut v, "b", song.by, .Fill, type_of(14.0, REGULAR, DIM))
                 }
             }
-            if hot { symbol(mut v, s.way(), "g", "line.3.horizontal", 24.0, 12.0, 2, ink(FAINT)) } else { v.text_box("l", clock(song.ms), px(40.0), px(19.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(13.0, DIGITS, .Right) })) }
+            if hot && s.history_open { symbol(mut v, s.way(), "play", "play.fill", 24.0, 14.0, 2, ink(TEXT)) }
+            else if hot { symbol(mut v, s.way(), "g", "line.3.horizontal", 24.0, 12.0, 2, ink(FAINT)) }
+            else { v.text_box("l", clock(song.ms), px(40.0), px(19.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(13.0, DIGITS, .Right) })) }
         }
     }
 }
@@ -217,6 +232,9 @@ fn jam_parts(mut v: ui.View<Msg>, look: Look, s: State, x: JamSong, size: f32) {
 }
 
 fn State.next_from(s: State) -> str {
+    if s.queue.from == SINGLE && !s.queue.rest.is_empty() && !s.queue.context.is_empty() {
+        return "Based on ${s.lib.songs.get(s.queue.context[0]).name}"
+    }
     // Past the list's own rows stand the songs that go on after it.
     let own = if s.lib.list(s.queue.from) is .Some(l) { l.total } else { s.queue.context.len() }
     if s.queue.rest.len() > 0 && !s.queue.rest.any({ e => e.extra || e.place < own }) { return "Next, songs like these" }

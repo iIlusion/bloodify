@@ -21,6 +21,7 @@ pub const SEE_H: f32 = 64.0
 /// The line "Popular" over an artist's songs.
 pub const POPULAR_H: f32 = 74.0
 pub const LINE_ROW: f32 = 60.0
+const QUEUE_TABS: f32 = 52.0
 /// Above and below the songs that are recommended under a playlist.
 pub const OFFERS_TOP: f32 = 104.0
 pub const OFFERS_FOOT: f32 = 60.0
@@ -332,9 +333,11 @@ pub fn State.jam_high(s: State) -> f32 {
     let (asked, after) = s.jam_rows()
     (asked + after).to_f32() * LINE_ROW + (if asked > 0 { 44.0 } else { 0.0 }) + (if after > 0 { 44.0 } else { 0.0 })
 }
-/// The height in which the queue rolls: the Jam's card stands above it.
-pub fn State.line_h(s: State) -> f32 { std.f32.max(s.main_h() - s.jam_room(), 0.0) }
+/// The tabs stay in place above both views. Only the queue has a Jam card.
+fn State.line_offset(s: State) -> f32 { QUEUE_TABS + if s.history_open { 0.0 } else { s.jam_room() } }
+pub fn State.line_h(s: State) -> f32 { std.f32.max(s.main_h() - s.line_offset(), 0.0) }
 pub fn State.line_most(s: State) -> f32 {
+    if s.history_open { return std.f32.max(s.listened.len().to_f32() * LINE_ROW + 16.0 - s.line_h(), 0.0) }
     if s.jam_led() { return std.f32.max(LINE_TOP + s.jam_high() - 20.0 - s.line_h(), 0.0) }
     std.f32.max(s.line_top(false) + s.queue.rest.len().to_f32() * LINE_ROW + 24.0 - s.line_h(), 0.0)
 }
@@ -344,9 +347,9 @@ pub fn State.spot_at(s: State, x: f32, y: f32) -> Spot {
     if y >= s.h - BAR_H { return .Nothing }
     if x < s.side_w() { return if s.side_at(x, y) is .Some((k, _)) && k < s.shelf.len() { .Side(s.shelf[k].i) } else { .Nothing } }
     if s.right_w() > 0.0 && x > s.w - s.right_w() {
-        if !(s.right is .Queue) || s.jam_led() || y < s.jam_room() { return .Nothing }
+        if !(s.right is .Queue) || s.history_open || s.jam_led() || y < s.line_offset() { return .Nothing }
         for own in [true, false] {
-            let z = y - s.jam_room() + s.right_scroll - s.line_top(own)
+            let z = y - s.line_offset() + s.right_scroll - s.line_top(own)
             let those = if own { s.queue.mine.view_of() } else { s.queue.rest.view_of() }
             if z >= 0.0 && z / LINE_ROW < those.len().to_f32() { return .Line(those[(z / LINE_ROW).to_u64()].key) }
         }
@@ -374,9 +377,9 @@ pub fn State.target(s: State, d: Drag) -> Target {
         return .Nowhere
     }
     if (s.right is .Queue) && d.x > s.w - s.right_w() {
-        let y = d.y - s.jam_room() + s.right_scroll
+        if s.history_open || s.jam_led() || d.y < s.line_offset() { return .Nowhere }
+        let y = d.y - s.line_offset() + s.right_scroll
         let mine = s.queue.mine.len()
-        if s.jam_led() { return .Nowhere }
         if y < s.line_top(true) + mine.to_f32() * LINE_ROW + 22.0 || mine == 0 && y < s.line_top(true) {
             let i = std.f32.max(y - s.line_top(true) + LINE_ROW * 0.5, 0.0) / LINE_ROW
             if i.to_u64() < mine { return .Line(s.queue.mine[i.to_u64()].key) }

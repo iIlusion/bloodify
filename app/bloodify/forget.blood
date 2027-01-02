@@ -51,7 +51,7 @@ priv fn State.songs_used(s: State, mut out: Set<u32>) {
     for ds in [s.undos.view_of(), s.redos.view_of()] { for d in ds { d.back.songs(mut out) } }
     if s.play.song is .Some(n) { out.insert(n) }
     if s.words_of is .Some(n) { out.insert(n) }
-    for ns in [q.context.view_of(), s.found.songs.view_of(), s.offers.songs.view_of()] { for n in ns { out.insert(n) } }
+    for ns in [q.context.view_of(), s.listened.view_of(), s.found.songs.view_of(), s.offers.songs.view_of()] { for n in ns { out.insert(n) } }
     for f in s.finds { for n in f.songs { out.insert(n) } }
     if s.menu is .Some(m) { for n in m.songs { out.insert(n) } }
     if s.adder is .Some(a) { for n in a.songs { out.insert(n) } }

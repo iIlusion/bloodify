@@ -463,6 +463,15 @@ test "a next song that comes when the one before is written to its end is not ta
     }
 }
 
+test "only the latest autoplay lookup waits behind a fresh Play" {
+    let d = Desk { config: librespot.Config {} }
+    for key in 1u64..4 { d.pending.push(.Ask(.GoOn { key, list: "spotify:track:pick", heard: ["spotify:track:pick"] })) }
+    d.pending.push(.Errand(.Open("selected")))
+    assert d.pick() is .Some(.Errand(.Open(u))) && u == "selected"
+    assert d.pick() is .Some(.Ask(.GoOn { key, .. })) && key == 3
+    assert d.pick().is_none()
+}
+
 test "page breaks take player requests while leaving other work and shutdown to the main loop" {
     let d = Desk { config: librespot.Config {} }
     d.pending.push(.Ask(.Home("front")))
@@ -480,6 +489,85 @@ test "page breaks take player requests while leaving other work and shutdown to 
     d.pending.push(.Ask(.Library))
     d.refresh_side()
     assert d.pending.len() == 1
+}
+
+test "old search queues shed hidden results after resolving the saved position" {
+    provide { std.sys.Host } {
+        let a = Saved { from: "search", now: "spotify:track:a", at_ms: 4200, shuffle: true, smart: true,
+            context: ["spotify:track:a", "spotify:track:b", "spotify:track:c"], mine: ["spotify:track:m"],
+            songs: [Song { uri: "spotify:track:$id" } for id in ["a", "b", "c", "m"]] }
+        for crash in [false, true] {
+            let x = LastChoice { saved: .Some(a.clone()), place: if crash { .Some(Standing { from: "search", uri: "spotify:track:b", place_in: 1, at_ms: 9400 }) } else { .None } }
+            let s = x.open(.None)
+            let q = s.saved()
+            assert q.now == (if crash { "spotify:track:b" } else { "spotify:track:a" })
+            assert q.at_ms == (if crash { 9400 } else { 4200 }) && q.from == SINGLE
+            assert q.context == [q.now.clone()] && q.place_in == 0 && q.mine == a.mine
+            assert !q.shuffle && !q.smart && s.listened.is_empty() && s.queue.past.is_empty()
+            assert s.playing == 0 && !s.play.on && q.songs.len() == 2
+        }
+    }
+}
+
+test "history survives saving and memory cleanup without inventing or duplicating plays" {
+    let (s, cmds) = (State { who: .Guest }, ui.Cmds.new<Msg>())
+    for i in 0u64..55 {
+        let n = s.lib.songs.put(Song { uri: "file:$i", name: "Song $i", ms: 200_000 })
+        on(mut s, .PlaySong(n), mut cmds)
+        let ticket = s.playing
+        s.told(.Primed, mut cmds)
+        s.told(.Started { ticket: ticket + 1, ms: 1 }, mut cmds)
+        assert s.listened.len() == std.num.min(i, HISTORY_LIMIT)
+        s.told(.Started { ticket, ms: 10 }, mut cmds)
+        s.told(.Started { ticket, ms: 10 }, mut cmds)
+        on(mut s, .Toggle, mut cmds)
+        on(mut s, .Toggle, mut cmds)
+    }
+    let no = s.lib.songs.put(Song { uri: "file:missing" })
+    on(mut s, .PlaySong(no), mut cmds)
+    s.told(.Failed { ticket: s.playing, why: "Missing", passing: true, refused: .No }, mut cmds)
+    assert s.listened.len() == HISTORY_LIMIT && s.listened[0] == 5 && s.listened[49] == 54
+    s.queue = Queue {}
+    s.play = Play {}
+    let _ = s.forget(0)
+    let x = s.saved()
+    assert x.songs.len() == HISTORY_LIMIT && x.listened[49] == "file:54"
+    let text = std.json.encode(x)
+    let kept = std.json.decode<Saved>(text) ?? Saved {}
+    let again = State {}
+    again.restore(move kept)
+    assert again.saved().listened == x.listened && again.queue.now is .None
+    again.news(.SignedOut, mut cmds)
+    assert again.listened.is_empty() && again.saved().listened.is_empty()
+}
+
+test "a Jam counts each playing guest track only once, after buffering" {
+    let (s, cmds) = (State {}, ui.Cmds.new<Msg>())
+    let solo: std.sync.Channel<ToSolo> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move solo)
+    let sent: u64 = 0
+    s.solo.on = true
+    for id in ["one", "two"] {
+        s.told(.Guest { ticket: 7, buffering: true, song: Song { uri: "spotify:track:$id" } }, mut cmds)
+        // A turn of the event loop separates the notice and the first audio.
+        s.for_solo(solo, mut sent)
+        assert s.solo.now && !s.solo.taken
+        assert s.play.loading && s.listened.len() == (if id == "one" { 0 } else { 1 })
+        if id == "two" {
+            s.told(.Elsewhere(false), mut cmds)
+            s.told(.Thin(false), mut cmds)
+            assert s.listened.len() == 1
+            s.told(.Elsewhere(true), mut cmds)
+        }
+        s.told(.Thin(false), mut cmds)
+        s.told(.Thin(true), mut cmds)
+        s.told(.Thin(false), mut cmds)
+    }
+    s.told(.Guest { ticket: 7, buffering: true, song: Song { uri: "spotify:track:old" } }, mut cmds)
+    let n = s.lib.songs.put(Song { uri: "file:replacement" })
+    on(mut s, .PlaySong(n), mut cmds)
+    s.told(.Thin(false), mut cmds)
+    assert s.saved().listened == ["spotify:track:one", "spotify:track:two"]
 }
 
 test "the early session hint cannot start playback or choose a stale, local or blocked song" {

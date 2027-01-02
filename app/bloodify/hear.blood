@@ -49,6 +49,12 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>, demo: Op
             s.orders.push(.Stop)
             s.play = Play {}
             s.queue = Queue {}
+            s.listened = []
+            s.listened_ticket = 0
+            s.history_open = false
+            s.playing = 0
+            s.ready = .None
+            s.going_on = 0
             s.lib = Library {}
             s.found = Found {}
             s.finds = []
@@ -205,7 +211,7 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>, demo: Op
         }
         .JamAsked(asked) => s.jam.asked = asked
         .Alike { list, songs, mix } => s.alike_here(list, songs, mix)
-        .WentOn { of, songs, why } => s.went_on(of, songs, why, mut cmds)
+        .WentOn { key, songs, why } => s.went_on(key, move songs, why, mut cmds)
         .Pretend => if demo is .Some(make) {
             let p = make()
             s.lib = p.lib
@@ -289,15 +295,34 @@ fn State.waited(mut s: State) {
     s.stand_still(.No, if s.play.at_ms > 0 { "The rest of this song isn't coming" } else { "It didn't start within $WAIT_MOST seconds" })
 }
 
+/// Count what actually started, never speculative loads, failures or a click.
+pub const HISTORY_LIMIT: u64 = 50
+
+priv fn State.note_play(mut s: State) {
+    s.play.guest_pending = false
+    let .Some(n) = s.play.song else { return }
+    if s.playing == 0 || s.lib.songs.get(n).uri.is_empty() { return }
+    // Soloist can use one ticket for several songs in a Jam. Resuming the
+    // same track after restarting the app should not add a second entry.
+    let same = !s.listened.is_empty() && s.listened[s.listened.len() - 1] == n
+    let again = same && (s.listened_ticket == s.playing || s.play.at_ms > 0)
+    s.listened_ticket = s.playing
+    if again { return }
+    if s.listened.len() >= HISTORY_LIMIT { s.listened.drop_front(1) }
+    s.listened.push(n)
+}
+
 pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
     s.stirs += 1
     match t {
-        .Started { ticket, ms } => if ticket == s.playing {
+        .Started { ticket, ms } => if ticket != 0 && ticket == s.playing {
             s.took_ms = ms
             s.refused = 0
             s.play.loading = false
             s.play.trouble = ""
             s.halt = .None
+            s.note_play()
+            if s.queue.from == SINGLE && s.ready is .None { s.prepare() }
         }
         .Followed(k) => {
             // The next song has begun by itself. Should the queue have changed in that very moment, the right one is started.
@@ -306,6 +331,8 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
                 s.playing = k
                 s.ready = .None
                 s.play = Play { song: .Some(e.song), on: s.play.on }
+                s.going_on = 0
+                s.note_play()
                 s.want_words()
                 s.prepare()
             }
@@ -335,12 +362,21 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
             s.say("Paused: the headphones are gone", .Plain, mut cmds)
         }
         .Primed => {}
-        .Guest { ticket, song } => s.jam_song(ticket, song)
-        .Elsewhere(on) => s.play.on = on
+        .Guest { ticket, song, buffering } => {
+            s.jam_song(ticket, song)
+            s.play.loading = buffering
+            s.play.guest_pending = buffering
+            if !buffering { s.note_play() }
+        }
+        .Elsewhere(on) => {
+            s.play.on = on
+            if on && !s.play.loading && s.play.guest_pending { s.note_play() }
+        }
         .Thin(on) => {
             let is = on && s.play.on
             if is && !s.play.loading { s.play.waited = 0 }
             s.play.loading = is
+            if !on && s.play.on && s.play.guest_pending { s.note_play() }
         }
     }
 }

@@ -50,6 +50,7 @@ pub struct Saved {
     pub now: str = ""
     pub place_in: u64 = 0
     pub mine: Vec<str> = []
+    pub listened: Vec<str> = []
     pub at_ms: u64 = 0
     pub songs: Vec<Song> = []
     pub sorts: Vec<SortKept> = []
@@ -94,6 +95,11 @@ pub fn State.saved(s: State) -> Saved {
         x.place_in = e.place
         need.insert(e.song)
     }
+    x.listened.reserve(s.listened.len())
+    for n in s.listened {
+        x.listened.push(s.lib.songs.get(n).uri.clone())
+        need.insert(n)
+    }
     x.songs.reserve(need.len())
     for n in need.items_view() { x.songs.push(s.lib.songs.get(n).to_owned()) }
     x
@@ -101,6 +107,15 @@ pub fn State.saved(s: State) -> Saved {
 
 pub fn State.restore(mut s: State, move x: Saved) {
     s.lib.songs.restore(std.mem.replace(mut x.songs, []))
+    // Page preferences carry no player state. Only a saved history replaces it.
+    if !x.listened.is_empty() {
+        s.listened = []
+        let first = if x.listened.len() > HISTORY_LIMIT { x.listened.len() - HISTORY_LIMIT } else { 0 }
+        for i in first..x.listened.len() {
+            let uri = x.listened[i]
+            if !uri.is_empty() && s.lib.songs.find(uri) is .Some(n) { s.listened.push(n) }
+        }
+    }
     let at = std.f32.clamp(x.volume.to_f32(), 0.0, 1.0)
     s.volume = if x.taper == 0 { place_of_loudness(at * at) } else { at }
     for o in x.sorts { if o.by < COLS.len() { s.sorts.insert(o.list.clone(), Sorted { by: COLS[o.by], down: o.down }) } }

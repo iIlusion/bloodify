@@ -165,6 +165,26 @@ test "back in the same list, shuffle off goes on where the song stands" {
 priv fn went(mut q: Queue) -> i64 { if q.back() is .Some(e) { e.song.to_i64() } else { -1 } }
 priv fn goes(mut q: Queue) -> i64 { if q.next(true) is .Some(e) { e.song.to_i64() } else { -1 } }
 
+test "a long radio keeps the seed, the current position and Previous without retaining the whole day" {
+    let q = Queue {}
+    q.single(0)
+    for batch in 0u64..100 {
+        let start = batch * 20
+        let songs = [(start + i + 1).to_u32() for i in 0u64..20]
+        q.lengthen(songs)
+        assert q.context[0] == 0 && q.context.len() <= PAST + 21
+        assert q.now is .Some(e) && e.song == start.to_u32() && q.context[e.place] == e.song
+        for n in songs { assert q.next(false) is .Some(e) && e.song == n && q.context[e.place] == n }
+    }
+    assert q.past.len() == PAST && q.rest.is_empty()
+    for i in 0u64..PAST { assert q.back() is .Some(e) && e.song == (1999 - i).to_u32() }
+    assert q.rest.len() == PAST && q.context[0] == 0
+    // Never trim a real playlist, even if it is delivered in small batches.
+    q.start("spotify:playlist:all", "All", [i.to_u32() for i in 0u64..2000], .Some(1999))
+    q.lengthen([2000])
+    assert q.context.len() == 2001 && q.rest.len() == 1
+}
+
 test "Previous in a list is the row above, whatever played before" {
     let q = Queue {}
     let songs = [i.to_u32() for i in 10u64..20]

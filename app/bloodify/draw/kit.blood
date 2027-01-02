@@ -123,9 +123,10 @@ fn State.window_stamp(s: State, look: Look) -> [u64; 15] {
     [if s.rolling { s.roll * 2 + 1 } else { 0 }, (s.today_ms / 3_600_000).to_u64(), bits(look.k), s.stirs, s.lib.rev, s.browse_rev, look.covers.rev, bits(look.fade), bits(look.wide), s.playing, if s.play.on { 1 } else { 0 }, if s.play.loading { 1 } else { 0 }, bits(s.w), bits(s.h), if s.minimized { 1 } else { 0 }]
 }
 
-/// Whether parts of the window may be replayed: not while something is dragged, or a field is written in.
+/// Stable panels and player controls can be reused while search is open.
+/// The main pane keeps the search field outside the reused region.
 fn State.replays(s: State) -> bool {
-    if s.side_find || s.filtering || s.grabbed != 0 || s.asking || (s.place is .Search) { return false }
+    if s.side_find || s.filtering || s.grabbed != 0 || s.asking { return false }
     if s.drag is .Some(d) { !d.live } else { true }
 }
 

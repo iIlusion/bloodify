@@ -8,6 +8,7 @@ pub struct End {
     /// Which state of the queue the other end has; 0 when that isn't known.
     priv is: u64 = 0
     priv line: Line = Line {}
+    priv listened: Vec<u32> = []
     priv going: Option<Going> = .None
     priv loud: Option<Loud> = .None
     priv tone: Option<Tone> = .None
@@ -123,6 +124,12 @@ pub fn End.tell(mut e: End, s: bloodify.State) -> Told {
         e.is = is
         e.line = Line { playing: s.playing, ready: s.ready, song: s.play.song, queue: q.clone() }
     }
+    if !e.page && e.listened != s.listened {
+        let names: Vec<Named> = []
+        let numbers = [e.name(s.lib.songs, n, mut names) for n in s.listened]
+        out.history = .Some(History { names, numbers })
+        e.listened = s.listened.clone()
+    }
     let going = going_of(s)
     if e.going != .Some(going.clone()) {
         out.going = .Some(going.clone())
@@ -190,6 +197,11 @@ pub fn End.hear(mut e: End, mut s: bloodify.State, t: Told) -> Heard {
         s.queue = new.queue.clone()
         e.line = new
         e.is = l.is
+        s.stirs += 1
+    }
+    if e.page && t.history is .Some(h) {
+        e.learn(mut s.lib.songs, h.names)
+        s.listened = [k for n in h.numbers if e.read(n) is .Some(k)]
         s.stirs += 1
     }
     if t.going is .Some(g) && g.playing == s.playing {
@@ -272,7 +284,9 @@ pub fn list_news(s: bloodify.State, uri: str) -> Option<bloodify.News> {
 /// What a page shows of itself, to be found again. The queue is the engine's.
 pub fn kept_of(mut s: bloodify.State) -> str {
     let queue = std.mem.replace(mut s.queue, bloodify.Queue {})
+    let listened = std.mem.replace(mut s.listened, [])
     let text = std.json.encode(s.saved())
+    s.listened = listened
     s.queue = queue
     text
 }
@@ -285,5 +299,5 @@ pub fn restore_kept(mut s: bloodify.State, text: str) {
     // `restore` only adds: what is sorted no more and sliders that were put back have to go first.
     s.sorts = Map.new()
     s.looks.set = Map.new()
-    s.restore(bloodify.Saved { taper: 1, volume: s.volume.to_f64(), eq, eq_on: s.eq_on, preset: s.preset, shuffle: s.queue.shuffle, smart: s.queue.smart, repeat: match s.queue.repeat { .Off => 0, .All => 1, .One => 2 }, folders, context: [], now: "", mine: [], songs: [], ..k })
+    s.restore(bloodify.Saved { taper: 1, volume: s.volume.to_f64(), eq, eq_on: s.eq_on, preset: s.preset, shuffle: s.queue.shuffle, smart: s.queue.smart, repeat: match s.queue.repeat { .Off => 0, .All => 1, .One => 2 }, folders, context: [], now: "", mine: [], listened: [], songs: [], ..k })
 }

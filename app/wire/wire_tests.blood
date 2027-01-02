@@ -36,6 +36,24 @@ fn alike(t: Two) -> bool {
         && t.engine.playing == t.page.playing && t.engine.play.on == t.page.play.on && t.engine.queue.context.len() == t.page.queue.context.len()
 }
 
+test "only the engine sends confirmed history, including songs outside the queue" {
+    let t = two(10)
+    let n = t.engine.lib.songs.put(bloodify.Song { uri: "file:outside", name: "Another one" })
+    t.engine.listened = [0, n, 0]
+    let next = t.near.tell(t.engine)
+    assert next.line is .None && next.history is .Some(h) && h.names.len() == 1
+    assert t.far.hear(mut t.page, over(next)) is .Taken { .. }
+    assert t.page.saved().listened == ["s:0", "file:outside", "s:0"]
+    assert t.near.tell(t.engine).is_empty() && t.far.tell(t.page).is_empty()
+    let preferences = kept_of(mut t.page)
+    assert !preferences.contains("file:outside") && t.page.listened.len() == 3
+    t.engine.listened.push(n)
+    restore_kept(mut t.engine, preferences)
+    assert t.engine.listened.len() == 4
+    assert t.far.hear(mut t.page, over(t.near.tell(t.engine))) is .Taken { .. }
+    assert t.page.saved().listened == t.engine.saved().listened
+}
+
 test "a page plays a long list: little is said, and little again for the next song" {
     let t = two(10_000)
     does(mut t.page, .PlayList { uri: "l", mixed: false })

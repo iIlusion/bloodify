@@ -247,10 +247,17 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             // The queue and the lyrics stand in the song's panel's place, and give it back.
             if r is .Now { s.panel = !(s.right is .Now) }
             s.right = if s.right != r { r } else if s.panel && !(r is .Now) { .Now } else { .None }
+            s.history_open = false
+            s.glides[ROLL_LINE].on = false
             s.right_scroll = 0.0
             s.words_off = .None
             s.want_words()
             s.scroll_to(s.off())
+        }
+        .QueueTab(history) => if s.right is .Queue && s.history_open != history {
+            s.history_open = history
+            s.glides[ROLL_LINE].on = false
+            s.right_scroll = 0.0
         }
         .Stage(on) => {
             s.stage = on
@@ -434,10 +441,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .NewList => s.ask_name([], mut cmds)
         .NewListOf(which) => s.ask_name(which, mut cmds)
         .AddSongs { list, songs: which } => s.add_to(list, which, mut cmds)
-        .PlaySong(n) => {
-            s.queue.start("", "", [n], .Some(0))
-            if s.queue.now is .Some(e) { s.start(e, mut cmds) }
-        }
+        .PlaySong(n) => s.play_single(n, mut cmds)
         .OfferAdd(n) => if s.place is .List(u) {
             let list = u.clone()
             s.offers.songs.retain { x => x != n }
@@ -804,6 +808,16 @@ pub fn State.keep_found(mut s: State) {
 
 // Playing
 
+/// Search results are alternatives, never a playlist.
+priv fn State.play_single(mut s: State, n: u32, mut cmds: ui.Cmds<Msg>) {
+    let x = s.lib.songs.get(n)
+    if x.uri.is_empty() { return }
+    if !x.blocked.is_empty() { s.say("${x.name}: ${x.blocked}", .Grave, mut cmds); return }
+    s.when_here = .None
+    s.queue.single(n)
+    if s.queue.now is .Some(e) { s.start(e, mut cmds) }
+}
+
 /// Puts an entry of the queue into the player.
 priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
     let song = s.lib.songs.get(e.song)
@@ -816,7 +830,7 @@ priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
     s.ticket += 1
     s.playing = s.ticket
     s.ready = .None
-    s.going_on = ""
+    s.going_on = 0
     s.took_ms = 0
     s.play = Play { song: .Some(e.song), on: true, loading: true }
     s.halt = .None
@@ -830,7 +844,7 @@ fn State.skip(mut s: State, asked: bool, mut cmds: ui.Cmds<Msg>) {
     for _ in 0..s.queue.len() + s.queue.context.len() + 1 {
         let .Some(e) = s.queue.next(asked) else {
             s.go_on()
-            let wait = !s.going_on.is_empty()
+            let wait = s.going_on != 0
             s.play.on = wait
             s.play.loading = wait
             s.play.waited = 0
@@ -850,37 +864,73 @@ fn State.skip(mut s: State, asked: bool, mut cmds: ui.Cmds<Msg>) {
 
 /// Nothing follows the song that plays: Spotify is asked what it would go on with.
 priv fn State.go_on(mut s: State) {
-    let of = if s.song_now() is .Some(x) && x.uri.starts_with("spotify:track:") { x.uri.clone() } else { "" }
+    let .Some(now) = s.queue.now else { return }
     // The rest of the list may still be on its way.
     let whole = if s.lib.list(s.queue.from) is .Some(l) { l.rows.len() >= l.total } else { true }
-    if of.is_empty() || !whole || s.offline || s.jam_led() || !(s.queue.repeat is .Off) {
-        s.going_on = ""
+    if !whole || s.offline || s.jam_led() || !(s.queue.repeat is .Off) || s.play.song != .Some(now.song) {
+        s.going_on = 0
         return
     }
-    if s.going_on == of { return }
-    s.going_on = of.clone()
+    if s.going_on == now.key { return }
     let past = s.queue.past
-    let heard = [s.lib.songs.get(past[i].song).uri.clone() for i in (if past.len() > 4 { past.len() - 4 } else { 0 })..past.len()]
-    heard.retain { u => u.starts_with("spotify:track:") }
-    heard.push(of.clone())
-    s.asks.push(.GoOn { of, list: if s.queue.from.starts_with("spotify:") { s.queue.from.clone() } else { "" }, heard })
+    let heard: Vec<str> = Vec.with_capacity(5)
+    let list = ""
+    if s.queue.from == SINGLE && !s.queue.context.is_empty() {
+        // Keep the original pick as the seed through later batches and
+        // detours through the manual queue. Leave out unrelated past lists.
+        list = s.lib.songs.get(s.queue.context[0]).uri.clone()
+        if !list.starts_with("spotify:track:") { return }
+        heard.push(list.clone())
+        for i in (if past.len() > 3 { past.len() - 3 } else { 0 })..past.len() {
+            let e = past[i]
+            if !e.mine && !e.extra && e.place > 0 && e.place < s.queue.context.len() && s.queue.context[e.place] == e.song {
+                heard.push(s.lib.songs.get(e.song).uri.clone())
+            }
+        }
+        if !now.mine && now.place > 0 && now.place < s.queue.context.len() { heard.push(s.lib.songs.get(now.song).uri.clone()) }
+    } else {
+        let of = s.lib.songs.get(now.song).uri.clone()
+        if !of.starts_with("spotify:track:") { return }
+        list = if s.queue.from.starts_with("spotify:") { s.queue.from.clone() } else { of.clone() }
+        for i in (if past.len() > 4 { past.len() - 4 } else { 0 })..past.len() {
+            let u = s.lib.songs.get(past[i].song).uri
+            if u.starts_with("spotify:track:") { heard.push(u.clone()) }
+        }
+        heard.push(of)
+    }
+    // Two picks of the same song can be from completely different contexts.
+    s.going_on = now.key
+    s.asks.push(.GoOn { key: now.key, list, heard })
 }
 
 /// What Spotify goes on with is here.
-fn State.went_on(mut s: State, of: str, songs: Vec<Song>, why: str, mut cmds: ui.Cmds<Msg>) {
-    if of.is_empty() || s.going_on != of { return }
-    s.going_on = ""
-    let all = [s.lib.songs.put(x.clone()) for x in songs]
-    let new = [n for n in all if !s.queue.context.contains(n)]
-    s.queue.lengthen(if new.is_empty() { all } else { new })
+fn State.went_on(mut s: State, key: u64, move songs: Vec<Song>, why: str, mut cmds: ui.Cmds<Msg>) {
+    if key == 0 || s.going_on != key { return }
+    s.going_on = 0
+    if !(s.queue.now is .Some(e) && e.key == key && s.play.song == .Some(e.song)) { return }
+    let more = if s.queue.from == SINGLE {
+        // Skip the seed, unavailable tracks and repeats, even within a batch.
+        let fresh: Vec<u32> = Vec.with_capacity(songs.len())
+        for x in move songs {
+            if !x.blocked.is_empty() || !x.uri.starts_with("spotify:track:") { continue }
+            if s.lib.songs.find(x.uri) is .Some(n) && (s.play.song == .Some(n) || s.queue.context.contains(n) || fresh.contains(n) || s.queue.mine.any({ e => e.song == n })) { continue }
+            fresh.push(s.lib.songs.put(move x))
+        }
+        fresh
+    } else {
+        let all = s.lib.songs.put_all(move songs)
+        let new = [n for n in all if !s.queue.context.contains(n)]
+        if new.is_empty() { all } else { new }
+    }
+    s.queue.lengthen(more)
     if s.playing != 0 {
-        if !all.is_empty() { s.prepare() }
+        if !more.is_empty() { s.prepare() }
         return
     }
     // The last song is over already. Who has pressed Pause meanwhile hears nothing.
     let wait = s.play.on
     s.play.loading = false
-    if wait && all.is_empty() { s.stand_still(.No, if why.is_empty() { "Spotify has nothing that goes on from here" } else { why }) } else if wait { s.skip(false, mut cmds) }
+    if wait && more.is_empty() { s.stand_still(.No, if why.is_empty() { "Spotify has nothing that goes on from here" } else { why }) } else if wait { s.skip(false, mut cmds) }
 }
 
 /// Whether the list that plays has smart shuffle: a playlist, or Liked Songs.
@@ -947,7 +997,9 @@ pub fn State.prepare(mut s: State) {
     let .Some(e) = s.queue.peek(false) else {
         if s.ready is .Some(_) { s.orders.push(.NoNext) }
         s.ready = .None
-        s.go_on()
+        // A single track has no next row yet. Let its audio start before the
+        // recommendation request can occupy the library connection.
+        if s.queue.from != SINGLE || !s.play.loading { s.go_on() }
         return
     }
     let same = if s.ready is .Some((_, key)) { key == e.key } else { false }
@@ -1236,11 +1288,10 @@ priv fn State.open(mut s: State, on: Spot, mut cmds: ui.Cmds<Msg>) {
     match on {
         .Row(i) => {
             if s.place is .Search {
-                let all = s.found.songs.clone()
+                if i >= s.found.songs.len() { return }
+                let n = s.found.songs[i]
                 s.remember_search()
-                if s.queue.from != "search" { s.queue.shuffle = false }
-                s.queue.start_with("search", "", move all, .Some(i))
-                if s.queue.now is .Some(e) { s.start(e, mut cmds) }
+                s.play_single(n, mut cmds)
             } else if s.open_list() is .Some(l) {
                 let k = s.row_at(i) ?? return
                 let uri = l.uri.clone()

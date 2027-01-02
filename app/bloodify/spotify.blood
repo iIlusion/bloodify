@@ -431,7 +431,7 @@ priv fn Desk.no_finding(mut d: Desk) needs { librespot.Web } {
 }
 
 /// Of several such questions only the last still matters: the others are of a search or a song that was left.
-fn only_last(x: ToLibrary) -> u64 { match x { .Ask(.Find { .. }) => 1, .Ask(.Words(_)) => 2, .Ask(.Credits(_)) => 3, _ => 0 } }
+fn only_last(x: ToLibrary) -> u64 { match x { .Ask(.Find { .. }) => 1, .Ask(.Words(_)) => 2, .Ask(.Credits(_)) => 3, .Ask(.GoOn { .. }) => 4, _ => 0 } }
 
 fn Desk.receive(mut d: Desk, inbox: std.sync.Channel<ToLibrary>) {
     loop {
@@ -457,7 +457,7 @@ priv fn Desk.queue(mut d: Desk, move m: ToLibrary) {
 /// What to do next: songs for the player first, then changes and questions in their order.
 fn Desk.pick(mut d: Desk) -> Option<ToLibrary> {
     if d.pending.is_empty() { return .None }
-    let seen: [bool; 4] = [false; 4]
+    let seen: [bool; 5] = [false; 5]
     let i = d.pending.len()
     while i > 0 {
         i -= 1
@@ -795,12 +795,12 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
             let _ = news.try_send(.PageOf(if d.songs.get(uri) is .Some(x) { x.album_uri.clone() } else { "" }))
         }
         .TryKeys => d.trying = true
-        .GoOn { of, list, heard } => {
+        .GoOn { key, list, heard } => {
             let songs: Vec<Song> = []
             let why = ""
-            try { songs = Desk.after(mut s, of, list, heard)? } catch { e => why = say_error(e) }
+            try { songs = d.after(mut s, list, heard, inbox, deck)? } catch { e => why = say_error(e) }
             for x in songs { d.songs.put(x.uri, x) }
-            let _ = news.try_send(.WentOn { of: of.clone(), songs, why })
+            let _ = news.try_send(.WentOn { key, songs, why })
         }
         .Alike { list, songs: like, skip, most, mix } => {
             let songs: Vec<Song> = []
@@ -817,15 +817,27 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
     }
 }
 
-/// The songs that go on after a list. Where Spotify's own choice isn't to be had, it is the radio of the last song.
-priv fn Desk.after(mut s: librespot.Session, of: str, list: str, heard: Vec<str>) -> Vec<Song> needs { librespot.World } fails { librespot.Error } {
-    let last = librespot.Uri.parse(of)?
-    let uris: Vec<librespot.Uri> = try { s.autoplay(librespot.Uri.parse(if list.is_empty() { of } else { list })?, [librespot.Uri.parse(u)? for u in heard])? } catch { e => {
+/// Autoplay first. For individual picks the fallback radio uses the same seed.
+priv fn Desk.after(mut d: Desk, mut s: librespot.Session, list: str, heard: Vec<str>, inbox: std.sync.Channel<ToLibrary>, deck: std.sync.Channel<ToPlayer>) -> Vec<Song> needs { librespot.World } fails { librespot.Error } {
+    if heard.is_empty() { return [] }
+    let context = librespot.Uri.parse(list)?
+    let recent = [librespot.Uri.parse(u)? for u in heard]
+    let read = s.autoplay_ahead(context, recent)
+    if !d.await_page(mut s, read, inbox, deck) { read.drop(); return [] }
+    let uris: Vec<librespot.Uri> = try { s.autoplay(context, recent, move read)? } catch { e => {
         passed_over(e)
         []
     } }
-    if uris.is_empty() { uris = s.radio(last)? }
-    [song_of(t) for t in s.tracks(uris)? if t is .Some(t)]
+    if context.kind is .Track { uris.retain { u => u.kind is .Track && !recent.contains(u) } }
+    if !d.open_pending(mut s, inbox, deck) { return [] }
+    if uris.is_empty() {
+        uris = s.radio(if context.kind is .Track { context } else { recent[recent.len() - 1] })?
+        if context.kind is .Track { uris.retain { u => u.kind is .Track && !recent.contains(u) } }
+    }
+    if uris.is_empty() { return [] }
+    let records = s.records_ahead(uris)
+    if !d.await_page(mut s, records, inbox, deck) { records.drop(); return [] }
+    [song_of(t) for t in s.tracks(uris, move records)? if t is .Some(t)]
 }
 
 priv fn Desk.names_of(mut d: Desk, mut s: librespot.Session, users: Vec<str>, inbox: std.sync.Channel<ToLibrary>, deck: std.sync.Channel<ToPlayer>) needs { librespot.World } {

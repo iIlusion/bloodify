@@ -346,7 +346,7 @@ priv fn Solo.others(mut p: Solo, n: soloist.Now, told: std.sync.Channel<Told>) n
     p.on = true
     p.thin = n.status is .Buffering
     if p.speaker is .Some(x) { x.resume() }
-    let _ = told.try_send(.Guest { ticket: p.ticket, song: Song { uri: n.uri.clone(), name: n.name.clone(), by: n.by.clone(), album: n.album.clone(), cover: n.cover.clone(), ms: n.ms } })
+    let _ = told.try_send(.Guest { ticket: p.ticket, buffering: p.thin, song: Song { uri: n.uri.clone(), name: n.name.clone(), by: n.by.clone(), album: n.album.clone(), cover: n.cover.clone(), ms: n.ms } })
 }
 
 priv fn Solo.over(mut p: Solo, told: std.sync.Channel<Told>) needs { SoloWorld } {

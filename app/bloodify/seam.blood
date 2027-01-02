@@ -33,6 +33,12 @@ fn LastChoice.open(move last: LastChoice, move library: Option<Kept>) -> State n
     if move library is .Some(k) { s.recall(move k) }
     if move saved is .Some(k) { s.restore(move k) }
     if move place is .Some(x) { s.stand(x) }
+    // Older builds queued the entire search. Resolve the crash position first,
+    // then resume just that track, at its saved time, with the manual queue.
+    if s.queue.from == "search" && s.play.song is .Some(n) {
+        s.queue.single(n)
+        s.queue.past = []
+    }
     if s.lib.side.is_empty() { s.side_here([]) }
     s.shelve()
     s.sift()

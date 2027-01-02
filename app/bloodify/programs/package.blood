@@ -1,6 +1,7 @@
 /// `bloodify.programs`: what is started, the app itself first. Only a package that no other one uses may have the whole machine.
 Package {
     name: "bloodify.programs"
+    version: "0.3.6"
     entry: "bloodify.programs.main"
     deps: [
         Dep { name: "bloodify", allow_ffi: true }

@@ -618,8 +618,9 @@ test "the queue draws the same rows it hits after a long scroll" {
         let (first, end) = queue_rows(s.line_top(own) - s.right_scroll, s.line_h(), n)
         assert first == n - 12 && end > first && end <= n
         let entry = if own { s.queue.mine[first] } else { s.queue.rest[first] }
-        assert s.spot_at(x, 1.0) == .Line(entry.key)
-        assert s.spot_at(x, LINE_ROW) == .Line(entry.key + 1)
+        assert s.spot_at(x, 1.0) == .Nothing
+        assert s.spot_at(x, QUEUE_TABS + 1.0) == .Line(entry.key)
+        assert s.spot_at(x, QUEUE_TABS + LINE_ROW) == .Line(entry.key + 1)
     }
     assert queue_rows(0.0, LINE_ROW, 20) == (0, 1)
     assert queue_rows(0.0 - LINE_ROW, LINE_ROW, 20) == (1, 2)
@@ -1164,6 +1165,43 @@ test "the next lyric wake follows the visible panel and the same quarter-second 
     assert s.verse_cue() == (0, 0)
 }
 
+test "search stays editable and queue tabs keep responding while the player advances" {
+    let look = a_look()
+    defer look.close()
+    let r = rig(look)
+    r.s.right = .Queue
+    r.s.listened = [3, 4, 5]
+    r.w.invalidate()
+    let x = r.s.side_w() + 250.0
+    r.turn(look, .Down { x, y: 28.0 })
+    r.turn(look, .Up { x, y: 28.0 })
+    r.turn(look, .Commit { text: "n" })
+    assert r.s.place is .Search && r.s.query == "n"
+    r.s.news(answer("n", 0, 10), mut ui.Cmds.new<Msg>())
+    for k in 1u64..5 {
+        r.s.play.at_ms += 250
+        r.w.invalidate()
+        r.turn(look, .Tick { now_ns: r.now + k * 250_000_000 })
+    }
+    r.turn(look, .Commit { text: "ight" })
+    assert r.s.query == "night" && r.s.found.busy
+    r.s.news(answer("night", 0, 10), mut ui.Cmds.new<Msg>())
+    r.w.invalidate()
+    r.turn(look, .Move { x, y: 28.0 })
+    let first = r.s.found.songs[0]
+    let tab = r.s.w - r.s.right_w() + 126.0
+    r.turn(look, .Down { x: tab, y: 26.0 })
+    r.turn(look, .Up { x: tab, y: 26.0 })
+    assert r.s.history_open && r.s.query == "night"
+    let y = y_of(r.s, 0)
+    for _ in 0u64..2 {
+        r.turn(look, .Down { x, y })
+        r.turn(look, .Up { x, y })
+    }
+    assert r.s.play.song == .Some(first) && r.s.queue.context == [first]
+    assert r.s.history_open && r.s.queue.mine.len() == 3
+}
+
 test "the arrow keys go through what was searched before, and Enter takes one" {
     let look = a_look()
     defer look.close()
@@ -1324,7 +1362,7 @@ test "after a list's last song goes what Spotify chooses, also when that comes l
         let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
         let last = at_the_end(mut s, mut cmds)
         let n = s.queue.context.len()
-        assert s.asks.any({ a => if a is .GoOn { of, list, heard } { of == last && list == "spotify:playlist:p0" && heard.len() > 0 && heard[heard.len() - 1] == last } else { false } })
+        assert s.asks.any({ a => if a is .GoOn { key, list, heard } { key == s.going_on && list == "spotify:playlist:p0" && heard.len() > 0 && heard[heard.len() - 1] == last } else { false } })
         if late {
             on(mut s, .Next, mut cmds)
             assert s.play.on && s.play.loading
@@ -1332,10 +1370,10 @@ test "after a list's last song goes what Spotify chooses, also when that comes l
         let songs: Vec<Song> = [pretend_song(9000), pretend_song(9002)]
         let first = songs[0].uri.clone()
         // An answer for another song changes nothing.
-        s.news(.WentOn { of: "spotify:track:x", songs: songs.clone(), why: "" }, mut cmds)
+        s.news(.WentOn { key: s.going_on + 1, songs: songs.clone(), why: "" }, mut cmds)
         assert s.queue.context.len() == n
-        s.news(.WentOn { of: last.clone(), songs, why: "" }, mut cmds)
-        assert s.queue.context.len() == n + 2 && s.going_on.is_empty()
+        s.news(.WentOn { key: s.going_on, songs, why: "" }, mut cmds)
+        assert s.queue.context.len() == n + 2 && s.going_on == 0
         if !late {
             assert s.ready is .Some(_) && s.next_from() == "Next, songs like these"
             on(mut s, .Next, mut cmds)
@@ -1391,22 +1429,81 @@ test "songs are recommended under a playlist of one's own, go into it, and other
     assert s.offers.songs.len() == 1
 }
 
+test "a search with sixty results plays one, then asks about that pick alone" {
+    let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
+    s.queue.mine = []
+    s.queue.shuffle = true
+    s.queue.smart = true
+    s.place = .Search
+    s.query = "night"
+    s.found = Found { text: "night", songs: [i.to_u32() for i in 1u64..61] }
+    assert s.row_count() == 5
+    on(mut s, .Open(.Row(2)), mut cmds)
+    let seed = s.lib.songs.get(3).uri.clone()
+    assert s.queue.from == SINGLE && s.queue.context == [3] && s.queue.rest.is_empty()
+    assert !s.queue.shuffle && !s.queue.smart && s.found.songs.len() == 60
+    assert s.ready is .None && s.going_on == 0 && s.listened.is_empty()
+    let first = s.playing
+    s.told(.Started { ticket: first, ms: 10 }, mut cmds)
+    assert s.asks.any({ a => a is .GoOn { key, list, heard } && key == s.going_on && list == seed && heard == [seed.clone()] })
+    assert s.listened == [3]
+    let b = pretend_song(101)
+    s.news(.WentOn { key: s.going_on, songs: [pretend_song(3), pretend_song(23), Song { uri: "spotify:episode:x" }, b.clone(), b.clone()], why: "" }, mut cmds)
+    assert s.queue.rest.len() == 1 && s.queue.rest[0].song == 101
+    s.asks = []
+    let next = s.ready ?? (0, 0)
+    s.told(.Followed(next.0), mut cmds)
+    assert s.listened == [3, 101]
+    assert s.asks.any({ a => a is .GoOn { key, list, heard } && key == s.going_on && list == seed && heard == [seed.clone(), b.uri.clone()] })
+    // An empty or all-duplicate reply never plays the seed again in a loop.
+    on(mut s, .Next, mut cmds)
+    s.news(.WentOn { key: s.going_on, songs: [b.clone(), pretend_song(3)], why: "" }, mut cmds)
+    assert !s.play.on && !s.play.loading && s.queue.rest.is_empty()
+}
+
+test "manual picks still go first and cannot replace the original autoplay seed" {
+    let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
+    s.queue.mine = []
+    s.queue.add([11])
+    s.place = .Search
+    s.found = Found { songs: [4, 5, 6] }
+    on(mut s, .Open(.Row(1)), mut cmds)
+    let seed = s.lib.songs.get(5).uri.clone()
+    s.told(.Started { ticket: s.playing, ms: 10 }, mut cmds)
+    assert s.queue.mine.len() == 1 && s.queue.rest.is_empty() && s.going_on == 0
+    on(mut s, .Next, mut cmds)
+    assert s.play.song == .Some(11)
+    s.told(.Started { ticket: s.playing, ms: 10 }, mut cmds)
+    assert s.asks.any({ a => a is .GoOn { key, list, heard } && key == s.going_on && list == seed && heard == [seed.clone()] })
+    let previous = s.going_on
+    // Choose that exact same manual song directly this time, from a different context.
+    on(mut s, .PlaySong(11), mut cmds)
+    s.told(.Started { ticket: s.playing, ms: 10 }, mut cmds)
+    assert s.going_on != previous && s.going_on != 0
+    s.news(.WentOn { key: previous, songs: [pretend_song(130)], why: "" }, mut cmds)
+    assert s.queue.context == [11] && s.queue.rest.is_empty()
+    on(mut s, .Open(.Row(100)), mut cmds)
+    assert s.play.song == .Some(11) && s.queue.context == [11]
+}
+
 test "a song that was started by itself goes on too" {
     let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
     s.queue.mine = []
     s.queue.repeat = .Off
     on(mut s, .PlaySong(3), mut cmds)
     let song = s.lib.songs.get(3).uri.clone()
-    assert s.asks.any({ a => if a is .GoOn { of, list, .. } { of == song && list.is_empty() } else { false } })
-    s.news(.WentOn { of: song, songs: [pretend_song(9000)], why: "" }, mut cmds)
-    assert s.queue.rest.len() == 1 && s.ready is .Some(_) && s.next_from() == "Next"
+    assert !s.asks.any({ a => a is .GoOn { .. } })
+    s.told(.Started { ticket: s.playing, ms: 150 }, mut cmds)
+    assert s.asks.any({ a => if a is .GoOn { key, list, heard } { key == s.going_on && list == song && heard == [song.clone()] } else { false } })
+    s.news(.WentOn { key: s.going_on, songs: [pretend_song(9000)], why: "" }, mut cmds)
+    assert s.queue.rest.len() == 1 && s.ready is .Some(_) && s.next_from().starts_with("Based on ")
 }
 
 test "when nothing goes on after a list, Play begins its last song anew" {
     let (s, cmds) = (pretend_state(), ui.Cmds.new<Msg>())
     s.offline = true
     let last = at_the_end(mut s, mut cmds)
-    assert s.going_on.is_empty()
+    assert s.going_on == 0
     s.told(.Ended(s.playing), mut cmds)
     assert !s.play.on && !s.play.loading
     s.orders = []
@@ -1414,9 +1511,9 @@ test "when nothing goes on after a list, Play begins its last song anew" {
     assert s.play.on && s.orders.any({ o => if o is .Play { uri, from_ms, .. } { uri == last && from_ms == 0 } else { false } })
     // And no answer from Spotify ends in words.
     s.offline = false
-    last = at_the_end(mut s, mut cmds)
+    let _ = at_the_end(mut s, mut cmds)
     on(mut s, .Next, mut cmds)
-    s.news(.WentOn { of: last, songs: [], why: "No answer" }, mut cmds)
+    s.news(.WentOn { key: s.going_on, songs: [], why: "No answer" }, mut cmds)
     assert !s.play.on && !s.play.loading && s.play.trouble == "No answer"
     // A song that was left at its very end begins anew too.
     s.play.at_ms = (if s.song_now() is .Some(x) { x.ms } else { 0 }) - 100
@@ -1473,7 +1570,7 @@ test "a Jam waits for Soloist, then songs that are added go to all in it" {
     assert s.asks.any({ a => a is .Jam(.Start { device }) && device == "d1" })
     s.news(.Jam { now: .Some(JamNow { mine: true, link: "l", people: [JamPerson { name: "Me", host: true, me: true }] }), trouble: "", answer: true }, mut cmds)
     assert !s.jam.busy && !s.jamming()
-    s.told(.Guest { ticket: 9, song: Song { uri: "spotify:track:g", name: "Theirs" } }, mut cmds)
+    s.told(.Guest { ticket: 9, buffering: false, song: Song { uri: "spotify:track:g", name: "Theirs" } }, mut cmds)
     let deck: std.sync.Channel<ToSolo> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move deck)
     let sent: u64 = 0
@@ -1505,7 +1602,7 @@ test "the Jam's queue shows who has added what" {
     assert s.jam_led() && s.jam_rows() == (3, 1) && s.line_top(true) == before + 4.0 * LINE_ROW + 88.0
     // The card above the queue takes its room, and less when it is folded up.
     let high = s.jam_room()
-    assert high > 0.0 && s.line_h() == s.main_h() - high
+    assert high > 0.0 && s.line_h() == s.main_h() - QUEUE_TABS - high
     on(mut s, .JamFold, mut cmds)
     assert s.jam_room() < high && s.jam_room() > 0.0
     assert s.jam_by(s.jam.line[0]) == "Band • added by Robin" && s.jam_by(s.jam.line[1]) == "Band • added by you"
@@ -1516,6 +1613,35 @@ test "the Jam's queue shows who has added what" {
     assert s.spot_at(s.w - 40.0, before + 4.0) == .Nothing
     s.news(.Jam { now: .None, trouble: "", answer: false }, mut cmds)
     assert s.jam.line.is_empty() && !s.jam_led() && s.line_top(true) == before && s.jam_room() == 0.0
+}
+
+test "now playing omits the queue preview and the queue has a scrollable history" {
+    let look = a_look()
+    defer look.close()
+    let r = rig(look)
+    let panel = ui.key("window").child("all").child("up").child("right")
+    assert r.w.rect_of(panel.child("now").child("art")) is .Some(_)
+    assert r.w.rect_of(panel.child("now").child("next")) is .None
+    r.s.listened = [i.to_u32() for i in 0u64..HISTORY_LIMIT]
+    let mine = r.s.queue.mine.clone()
+    r.turn(look, .Key { key: ch('q') })
+    assert r.s.right is .Queue && !r.s.history_open
+    let tabs = panel.child("tabs")
+    let x = r.s.w - r.s.right_w() + 135.0
+    r.turn(look, .Down { x, y: 26.0 })
+    r.turn(look, .Up { x, y: 26.0 })
+    assert r.w.rect_of(tabs.child("recent")) is .Some(_) && r.s.history_open
+    assert r.s.spot_at(x, QUEUE_TABS + LINE_TOP + 5.0) == .Nothing
+    assert r.w.rect_of(panel.child("queue")) is .None
+    r.turn(look, .Down { x, y: QUEUE_TABS + 32.0 })
+    r.turn(look, .Up { x, y: QUEUE_TABS + 32.0 })
+    assert r.s.play.song == .Some(49) && r.s.queue.mine == mine
+    r.turn(look, .Wheel { x, y: 220.0, dy: 180.0 })
+    assert r.s.glide(10_000_000_000, true) && r.s.right_scroll > 0.0
+    let q = r.s.w - r.s.right_w() + 42.0
+    r.turn(look, .Down { x: q, y: 26.0 })
+    r.turn(look, .Up { x: q, y: 26.0 })
+    assert !r.s.history_open && r.s.right_scroll == 0.0 && r.s.queue.mine == mine
 }
 
 test "the panel of what plays rolls in a low window, and the cover in the bar opens the album" {

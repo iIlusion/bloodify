@@ -63,7 +63,8 @@ It needs Premium, takes some more memory, and Spotify may refuse single accounts
 - **Search** from every page, with results as you type, narrowed to songs, artists, albums, playlists or podcasts; find in a list; sort a list by its column titles
 - **The music goes on:** when a list is over, songs like it follow, as Spotify chooses them. Songs are recommended under your playlists, and smart shuffle mixes such songs in: press the player's Shuffle twice. A playlist or album can also be set to play shuffled always
 - **Jam:** the button with the two people starts one and copies its link, or joins somebody else's by theirs. The queue says who has added what. It needs Soloist
-- **A queue** you can reorder, shuffle, repeat, song radio
+- **Queue and history**. Press `Q` and choose **Recently played** to see the last 50 plays on this device. Click a song to play it again. Your history survives a restart and clears when you sign out.
+- **Autoplay**. Pick a song in search or history and the songs you added to the queue come next. Bloodify asks Spotify for suggestions based on your original pick. Open the queue to see what's coming up, reorder songs, shuffle or repeat. Song radio is also available.
 - **Lyrics** that follow the song, when Spotify has them; click a line to go there
 - **A ten-band equalizer** with presets
 - **Five visuals** that follow the music, and your own: each is one small text file. They contain fast, flashing light

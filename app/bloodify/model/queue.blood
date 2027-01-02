@@ -65,6 +65,16 @@ pub fn Queue.start(mut q: Queue, from: str, name: str, songs: Vec<u32>, at: Opti
     q.start_with(from, name, songs.clone(), at)
 }
 
+/// A track selected on its own. Keep the original seed at the head of the
+/// context when recommendations arrive, and leave manually queued songs alone.
+const SINGLE: str = "single"
+
+fn Queue.single(mut q: Queue, song: u32) {
+    q.shuffle = false
+    q.smart = false
+    q.start_with(SINGLE, "", [song], .Some(0))
+}
+
 /// Keep the context the caller just built, without copying it a second time.
 fn Queue.start_with(mut q: Queue, from: str, name: str, move songs: Vec<u32>, at: Option<u64>) {
     if songs.is_empty() { return }
@@ -300,8 +310,26 @@ pub fn Queue.clear(mut q: Queue) { q.mine = [] }
 /// Songs in line.
 pub fn Queue.len(q: Queue) -> u64 { q.mine.len() + q.rest.len() }
 
+/// An open-ended radio keeps its seed and the window used by Previous.
+/// Trim only between batches, when there are no pending rows to renumber.
+priv fn Queue.trim_radio(mut q: Queue) {
+    if q.context.len() <= PAST + 1 || !q.rest.is_empty() { return }
+    let .Some(now) = q.now else { return }
+    let cut = q.context.len() - PAST - 1
+    if !now.mine && now.place > 0 && now.place <= cut { return }
+    q.context[cut] = q.context[0]
+    q.context.drop_front(cut)
+    if !now.mine && now.place > cut { q.now = .Some(Entry { place: now.place - cut, ..now }) }
+    for e in mut q.past {
+        if e.mine || e.place == 0 || e.place == NOWHERE { continue }
+        e.place = if e.place > cut { e.place - cut } else { NOWHERE }
+    }
+    q.begun = if q.begun > cut { q.begun - cut } else { 0 }
+}
+
 /// More rows of the list that plays, which came in parts.
 pub fn Queue.lengthen(mut q: Queue, songs: Vec<u32>) {
+    if q.from == SINGLE && !songs.is_empty() { q.trim_radio() }
     for song in songs {
         let place = q.context.len()
         q.context.push(song)

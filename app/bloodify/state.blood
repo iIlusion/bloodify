@@ -117,6 +117,7 @@ pub enum Msg {
     Like(u32)
     LikeNow
     Show(Right)
+    QueueTab(bool)
     Stage(bool)
     StageWords
     StageSettings
@@ -355,6 +356,9 @@ pub struct Play {
     pub song: Option<u32> = .None
     pub on: bool = false
     pub loading: bool = false
+    /// A Jam song announced before it could be heard. Tied to this play,
+    /// not to the one-turn flag that routes orders to Soloist.
+    pub guest_pending: bool = false
     pub at_ms: u64 = 0
     /// Set while the person drags the line.
     pub held: Option<f32> = .None
@@ -444,6 +448,10 @@ pub const OFFERS: u64 = 10
 pub struct State {
     pub lib: Library = Library {}
     pub queue: Queue = Queue {}
+    /// Confirmed plays on this device, oldest first. Independent of Back and the current queue.
+    pub listened: Vec<u32> = []
+    pub listened_ticket: u64 = 0
+    pub history_open: bool = false
     pub who: Who = .Asking
     /// The person chose to go without Spotify; it holds from one time to the next.
     pub guest: bool = false
@@ -578,8 +586,8 @@ pub struct State {
     pub ready: Option<(u64, u64)> = .None
     /// A list to play as soon as it is here, and whether mixed.
     pub when_here: Option<(str, bool)> = .None
-    /// The last song of a list, while what goes on after it is asked for.
-    pub going_on: str = ""
+    /// Queue entry awaiting an autoplay response, or zero.
+    pub going_on: u64 = 0
     /// What smart shuffle mixes in is asked for.
     pub mixing: bool = false
     pub offers: Offers = Offers {}
@@ -654,8 +662,9 @@ pub enum Ask {
     PageOf(str)
     /// Whether Spotify gives this account song keys, when there is nothing else to do.
     TryKeys
-    /// What Spotify would play after a list, `of` its last song: the list ("" for none), and what was heard before, the latest last.
-    GoOn { of: str, list: str, heard: Vec<str> }
+    /// The queue entry awaiting a reply, its Spotify context or seed track,
+    /// and what was heard in that context, latest last.
+    GoOn { key: u64, list: str, heard: Vec<str> }
     /// Songs that would fit into a list, or where Spotify doesn't know it to these `songs`, but none of `skip`: for smart
     /// shuffle to `mix` in, or to recommend.
     Alike { list: str, songs: Vec<str>, skip: Vec<str>, most: u64, mix: bool }
@@ -710,7 +719,7 @@ pub enum News {
     JamAsked(Vec<(str, str)>)
     /// The made-up library, whole.
     Pretend
-    WentOn { of: str, songs: Vec<Song>, why: str }
+    WentOn { key: u64, songs: Vec<Song>, why: str }
     Alike { list: str, songs: Vec<Song>, mix: bool }
 }
 
@@ -729,8 +738,8 @@ pub enum Told {
     Thin(bool)
     /// The song from the last time waits ready.
     Primed
-    /// Somebody in the Jam chose this, and it plays.
-    Guest { ticket: u64, song: Song }
+    /// Somebody in the Jam chose this. It may still be buffering.
+    Guest { ticket: u64, song: Song, buffering: bool }
 }
 
 /// For the player. A `ticket` names one playing of a song; answers carry it.

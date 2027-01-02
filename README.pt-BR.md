@@ -63,7 +63,8 @@ Ele precisa de Premium, usa um pouco mais de memória, e o Spotify também pode 
 - **Busca** em todas as páginas, com resultados enquanto você digita e filtro por músicas, artistas, álbuns, playlists ou podcasts; busca dentro de uma lista; ordene uma lista pelos títulos das colunas
 - **A música continua:** quando a lista acaba, tocam músicas parecidas, escolhidas pelo Spotify. Aparecem músicas recomendadas embaixo das suas playlists, e o aleatório inteligente mistura músicas assim: aperte duas vezes o Shuffle do player. Uma playlist ou álbum também pode ficar sempre no aleatório
 - **Jam:** o botão com as duas pessoas começa uma e copia o link, ou entra na de outra pessoa pelo link dela. A fila mostra quem adicionou o quê. Precisa do Soloist
-- **Fila** que você reordena, aleatório, repetir, rádio da música
+- **Fila e histórico**. Abra a fila com `Q` e escolha **Recently played** para ver as últimas 50 reproduções neste aparelho. Clique numa música para ouvi-la de novo. O histórico fica salvo entre aberturas e é apagado ao sair da conta.
+- **Reprodução automática**. Ao escolher uma música pela busca ou pelo histórico, as músicas que você pôs na fila tocam primeiro depois dela. O Bloodify pede ao Spotify sugestões com base na música escolhida. O botão da fila mostra as próximas faixas. Você também pode reordenar a fila, usar o aleatório, repetir ou abrir a rádio da música.
 - **Letra** que acompanha a música, quando o Spotify tem; clique numa linha para ir até ela
 - **Equalizador de dez bandas** com predefinições
 - **Cinco visualizers** que seguem a música, e os seus próprios: cada um é um pequeno arquivo de texto. Eles têm luzes rápidas e piscantes

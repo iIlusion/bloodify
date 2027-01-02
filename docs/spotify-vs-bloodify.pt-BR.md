@@ -4,6 +4,8 @@ Revisão de 31 de dezembro de 2026 do fork [iIlusion/bloodify](https://github.co
 
 **196 diferenças documentadas** em 10 grupos. Em 128 casos não encontrei a função na interface do fork. Nos outros 68, há suporte parcial ou uma função relacionada. Cada linha descreve uma ação que uma pessoa pode querer executar. Várias ações podem fazer parte do mesmo produto, como Jam ou Mix.
 
+Na 0.3.6, a busca e o histórico passaram a usar a música escolhida como referência para o AutoPlay. A fila ganhou a aba **Recently played**. As linhas 10, 30 e 31 abaixo foram revistas em 2 de janeiro de 2027.
+
 ## O que mais muda no PC
 
 Entre as **80 ações identificadas para PC ou Windows**, 43 estão ausentes e 37 têm suporte parcial. Das demais, 50 foram identificadas como móveis. As outras 66 incluem funções de outros aparelhos, integrações externas e casos em que a fonte não especifica o cliente.
@@ -50,7 +52,7 @@ Código consultado em [`bloodify/player.blood`](../app/bloodify/player.blood), [
 | 7 | Definir a intensidade da normalização | PC · Premium | Ausente | O controle de volume e o pré-amplificador do equalizador não escolhem o nível de normalização. | [Ajuda][s5] |
 | 8 | Transição gradual entre duas músicas | PC · Premium | Ausente | Não há ajuste de sobreposição em segundos. O fade curto ao pausar evita estalos. | [Ajuda][s6] |
 | 9 | Automix | PC · playlists compatíveis | Ausente | Não há opção de sincronizar as passagens definidas pelo Spotify para certas playlists. | [Ajuda][s6] |
-| 10 | Ativar ou desligar o AutoPlay | PC | Parcial | Há continuação com recomendações no fim da fila, sem uma preferência geral para desligá-la. | [Ajuda][s7] |
+| 10 | Ativar ou desligar o AutoPlay | PC | Parcial | A busca toca a faixa escolhida e pede sugestões ao Spotify com base nela. Falta uma preferência geral para desligar a continuação automática. | [Ajuda][s7] |
 | 11 | Escolher ordem aleatória com menos repetições | PC · Premium | Parcial | Há modos aleatório e inteligente. Falta escolher entre o sorteio padrão e o que reduz repetições segundo o histórico. | [Ajuda][s8] |
 | 12 | Ocultar uma faixa só em determinada playlist e reexibi-la | PC | Ausente | O menu não guarda uma exclusão pessoal por lista de terceiros. | [Ajuda][s9] |
 | 13 | Temporizador para parar de tocar | Móvel | Ausente | Não há contagem regressiva de sono na fila ou no player. | [Anúncio][s10] |
@@ -88,8 +90,8 @@ Código consultado em [`bloodify/on.blood`](../app/bloodify/on.blood), [`model/l
 
 | Nº | Ação no Spotify | Disponibilidade | No Bloodify | Diferença observada | Fonte |
 |---:|---|---|---|---|---|
-| 30 | Recentes na fila com as últimas 50 músicas | PC | Parcial | A fila guarda o necessário para voltar e a página inicial pode mostrar itens recentes. Falta a aba dedicada às faixas ouvidas. | [Ajuda][s18] |
-| 31 | Histórico filtrável do que foi ouvido ou salvo | Móvel | Ausente | O histórico da busca e os cartões da página inicial não oferecem esses filtros. | [Ajuda][s18] |
+| 30 | Ver as últimas 50 músicas da conta na fila | PC | Parcial | Em `Q` → **Recently played** ficam as últimas 50 reproduções confirmadas pelo Bloodify neste aparelho. Falta incorporar as reproduções dos outros aparelhos. | [Ajuda][s18] |
+| 31 | Histórico filtrável do que foi ouvido ou salvo | Móvel | Ausente | O histórico local da fila ainda não tem filtros por data, tipo de conteúdo ou itens salvos. | [Ajuda][s18] |
 | 32 | Seleção e gestão de várias faixas na fila | Premium · implantação | Parcial | Há seleção em listas e ações por entrada na fila. Falta o fluxo coletivo no painel da fila. | [Anúncio][s19] |
 | 33 | Sortear de novo a ordem da fila com um toque | Móvel · Premium | Parcial | A alternância entre modos de reprodução não inclui o botão dedicado a um novo sorteio. | [Anúncio][s19] |
 | 34 | Criar pastas de playlists e subpastas | PC | Parcial | O navegador mostra pastas existentes e permite reorganização, mas não oferece criação de pastas no menu. | [Ajuda][s20] |
