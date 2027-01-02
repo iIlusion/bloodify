@@ -62,6 +62,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/windows-tools
+      - name: Check capture and playback levels without a device
+        if: startsWith(matrix.name, 'sound')
+        shell: pwsh
+        run: |
+          foreach ($kind in 'tap', 'history') {
+            $exe = "$env:RUNNER_TEMP\$kind.exe"
+            clang -std=c23 -O2 -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -DUNICODE -I sound/win -Wall -Wextra -Werror "sound/win/tests/$kind.c" -o $exe -lole32 -lavrt -lmmdevapi -luuid
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            & $exe
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       # The sound tests compare with what ffmpeg reads and writes.
       - if: startsWith(matrix.name, 'sound')
         shell: pwsh

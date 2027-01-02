@@ -36,6 +36,7 @@ struct sm_tap {
     IMMDeviceEnumerator *all;
     IAudioClient *client;
     IAudioCaptureClient *capture;
+    bool surround; // the capture packets have eight channels, the ring always has two
     bool hushed; // every sound of the process is at -80 dB
     bool stray;  // something came that is louder: a new place in the mixer, or somebody moved the volume
     float *ring;
@@ -55,32 +56,42 @@ static uint64_t now_ns(void) {
     return (uint64_t)(t.QuadPart / f.QuadPart) * 1000000000ull + (uint64_t)(t.QuadPart % f.QuadPart) * 1000000000ull / (uint64_t)f.QuadPart;
 }
 
-static void put(float *restrict to, const float *restrict in, size_t samples, bool hushed) {
-    if (!hushed) memcpy(to, in, samples * sizeof *in);
-    else for (size_t i = 0; i < samples; i++) to[i] = in[i] * (1 / HUSH);
+static void put(float *restrict to, const float *restrict in, size_t frames, size_t stride, bool hushed) {
+    if (stride == 2 && !hushed) { memcpy(to, in, 2 * frames * sizeof *in); return; }
+    // Soloist sends stereo. Keep its front pair at the original level, directly into the ring.
+    const float gain = hushed ? 1 / HUSH : 1;
+    for (size_t i = 0; i < frames; i++) {
+        to[2 * i] = in[stride * i] * gain;
+        to[2 * i + 1] = in[stride * i + 1] * gain;
+    }
 }
 
-static void add(struct sm_tap *t, const float *in, uint64_t n) {
+static void add(struct sm_tap *t, const float *in, uint64_t n, size_t stride) {
     uint64_t written = atomic_load_explicit(&t->written, memory_order_relaxed);
-    bool sounded = false;
-    // Before the ring is asked for room: whether there is sound must be known when nobody reads, too.
-    for (uint64_t i = 0; i < 2 * n; i++) {
-        float x = fabsf(in[i]);
-        if (x > 0) {
-            sounded = true;
-            // Louder than full by far: use the whole block as it is.
-            if (!t->hushed || t->stray || x >= 4 * HUSH) { t->stray = true; break; }
-        }
+    // See both front samples, even in a packet that has no room left in the ring.
+    // A single sample outside the expected range cancels compensation for the whole packet.
+    // WASAPI supplies IEEE floats. Their unsigned magnitudes sort like the
+    // absolute values, so the maximum can be vectorized without fast-math.
+    uint32_t peak = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        uint32_t bits[2];
+        memcpy(bits, in + i * stride, sizeof bits);
+        uint32_t left = bits[0] & 0x7fffffff, right = bits[1] & 0x7fffffff;
+        if (left > peak) peak = left;
+        if (right > peak) peak = right;
     }
-    if (sounded) atomic_store_explicit(&t->sounded, now_ns(), memory_order_relaxed);
+    float value;
+    memcpy(&value, &peak, sizeof peak);
+    if (peak && (!t->hushed || !(value < 4 * HUSH))) t->stray = true;
+    if (peak) atomic_store_explicit(&t->sounded, now_ns(), memory_order_relaxed);
     uint64_t room = RING - (written - atomic_load_explicit(&t->read, memory_order_acquire));
     if (n > room) n = room; // nobody reads: what comes too late is lost
     if (!n) return;
     size_t slot = written % RING, piece = RING - slot;
     if (piece > n) piece = n;
     bool hushed = t->hushed && !t->stray;
-    put(t->ring + 2 * slot, in, 2 * piece, hushed);
-    if (piece < n) put(t->ring, in + 2 * piece, 2 * (n - piece), hushed);
+    put(t->ring + 2 * slot, in, piece, stride, hushed);
+    if (piece < n) put(t->ring, in + stride * piece, n - piece, stride, hushed);
     atomic_store_explicit(&t->written, written + n, memory_order_release);
 }
 
@@ -183,7 +194,23 @@ static bool supports_process_loopback(void) {
     return ok;
 }
 
-static HRESULT open_capture(struct sm_tap *t) {
+// Asking for stereo folds a 7.1 endpoint down even when only FL/FR carry audio.
+// The front pair then loses about 13.5 dB. Soloist may be routed to a different
+// endpoint from us, or move while playing. A 7.1 request preserves FL/FR on both.
+static WAVEFORMATEXTENSIBLE capture_format(bool surround) {
+    const WORD channels = surround ? 8 : 2;
+    return (WAVEFORMATEXTENSIBLE){
+        .Format = {.wFormatTag = surround ? WAVE_FORMAT_EXTENSIBLE : WAVE_FORMAT_IEEE_FLOAT,
+                   .nChannels = channels, .nSamplesPerSec = RATE, .nAvgBytesPerSec = RATE * channels * 4,
+                   .nBlockAlign = channels * 4, .wBitsPerSample = 32, .cbSize = surround ? 22 : 0},
+        .Samples.wValidBitsPerSample = 32,
+        .dwChannelMask = surround ? SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY |
+                                    SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT | SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT : 0,
+        .SubFormat = {WAVE_FORMAT_IEEE_FLOAT, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}},
+    };
+}
+
+static HRESULT open_capture(struct sm_tap *t, bool surround) {
     if (!supports_process_loopback()) return E_NOTIMPL;
     Wanted w = {1, {t->pid, 0}};
     PROPVARIANT p = {.vt = VT_BLOB, .blob = {sizeof w, (BYTE *)&w}};
@@ -214,8 +241,15 @@ static HRESULT open_capture(struct sm_tap *t) {
     LET_GO(o);
     if (SUCCEEDED(e)) e = made->lpVtbl->QueryInterface(made, &id_client, (void **)&t->client);
     LET_GO(made);
-    WAVEFORMATEX f = {.wFormatTag = WAVE_FORMAT_IEEE_FLOAT, .nChannels = 2, .nSamplesPerSec = RATE, .nAvgBytesPerSec = RATE * 8, .nBlockAlign = 8, .wBitsPerSample = 32};
-    if (SUCCEEDED(e)) e = t->client->lpVtbl->Initialize(t->client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 0, 0, &f, NULL);
+    if (FAILED(e)) return e;
+    WAVEFORMATEXTENSIBLE f = capture_format(surround);
+    e = t->client->lpVtbl->Initialize(t->client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 0, 0, &f.Format, NULL);
+    if (FAILED(e) && surround && !t->closing) {
+        // A failed Initialize can leave this client unusable. Retry stereo on a fresh one.
+        LET_GO(t->client);
+        return open_capture(t, false);
+    }
+    t->surround = surround;
     if (SUCCEEDED(e)) e = t->client->lpVtbl->SetEventHandle(t->client, t->came);
     if (SUCCEEDED(e)) e = t->client->lpVtbl->GetService(t->client, &id_capture, (void **)&t->capture);
     if (SUCCEEDED(e)) e = t->client->lpVtbl->Start(t->client);
@@ -240,8 +274,8 @@ static HRESULT take_in(struct sm_tap *t) {
         BYTE *p;
         DWORD flags = 0;
         if (FAILED(e = t->capture->lpVtbl->GetBuffer(t->capture, &p, &n, &flags, NULL, NULL))) break;
-        if (flags & AUDCLNT_BUFFERFLAGS_SILENT) for (UINT32 i = 0; i < n; i += 480) add(t, silence, n - i < 480 ? n - i : 480);
-        else add(t, (const float *)p, n);
+        if (flags & AUDCLNT_BUFFERFLAGS_SILENT) for (UINT32 i = 0; i < n; i += 480) add(t, silence, n - i < 480 ? n - i : 480, 2);
+        else add(t, (const float *)p, n, t->surround ? 8 : 2);
         t->capture->lpVtbl->ReleaseBuffer(t->capture, n);
     }
     return e;
@@ -262,7 +296,7 @@ static DWORD WINAPI run(void *arg) {
             WaitForSingleObject(t->wake, INFINITE);
             continue;
         }
-        HRESULT e = t->closing ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : t->client ? take_in(t) : open_capture(t);
+        HRESULT e = t->closing ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : t->client ? take_in(t) : open_capture(t, t->mute);
         t->error = FAILED(e) ? e : 0;
         if (FAILED(e)) {
             close_capture(t);
@@ -348,4 +382,4 @@ void sm_tap_state(struct sm_tap *t, struct sm_tap_state *out) {
 }
 
 // The thread's work without a process, for tests.
-void sm_tap_put(struct sm_tap *t, const float *in, size_t samples) { add(t, in, samples / 2); }
+void sm_tap_put(struct sm_tap *t, const float *in, size_t samples) { add(t, in, samples / 2, 2); }

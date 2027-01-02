@@ -2,6 +2,23 @@
 
 Comparei o [commit de partida do fork](https://github.com/iIlusion/bloodify/commit/70190ec73f760d698406dbf3dc74762f3e99da4f) com a árvore local do mesmo repositório. O objetivo foi consumir menos CPU, RAM e espaço em disco mantendo o áudio, a fila, as letras e os recursos visuais.
 
+## Volume e busca na versão 0.3.6
+
+**Antes de voltar a tocar, reduza o volume no Bloodify se usava o controle no máximo.** No Windows, o Soloist pode sair por um dispositivo 7.1 mesmo que o Bloodify esteja em uma saída estéreo. Nesse caso, ao solicitar a captura em estéreo, o Windows combinava os oito canais. A música só ocupava os dois canais frontais e chegava cerca de 13,5 dB mais baixa.
+
+A captura destinada à reprodução agora solicita oito canais e copia apenas o par frontal para o mesmo buffer estéreo. Se o Windows recusar o formato, o app abre uma nova sessão estéreo. O ajuste não aumenta o ganho geral nem altera o mixer do sistema.
+
+Medi a amplitude RMS de um sinal de teste conhecido, com o controle do player no máximo. Os valores são frações da amplitude original, antes de qualquer processamento pelo dispositivo de saída.
+
+| Saída de origem | Captura anterior, esquerdo / direito | Nova captura, esquerdo / direito |
+|---|---:|---:|
+| Estéreo | 99,98% / 99,85% | 99,93% / 99,84% |
+| 7.1 | 21,18% / 21,16% | 99,93% / 99,84% |
+
+Também conferi os níveis a 50%, 10% e em silêncio. O [teste de captura](../sound/win/tests/tap.c) verifica a separação dos canais, a passagem pelo fim do buffer e a proteção contra um salto de nível. A medição isola a perda na captura. Normalização, equalização e saídas diferentes ainda podem afetar a comparação com o Spotify.
+
+Na busca, selecionar uma música avulsa deixa de colocar todos os resultados na fila. Em oito execuções alternadas de 25 segundos com 60 resultados locais, o arquivo de estado passou de 19.108 para 1.156 bytes após o clique, antes de chegar qualquer sugestão. A mediana de ciclos por segundo durante a reprodução foi de 24,87 para 23,25 milhões. A memória privada passou de 7,28 para 7,39 MiB. Nenhuma execução ficou sem áudio por falta de dados. Esses números descrevem a busca com arquivos locais e não medem o processamento do Spotify.
+
 ## O que muda na versão 0.3.4
 
 O ganho mais perceptível foi voltar ao meio de uma faixa. O player passou a buscar a posição salva sem baixar e decodificar todos os minutos anteriores. Comparei a versão 0.3.3 com cópias instrumentadas do fork durante o desenvolvimento da 0.3.4. O instalador distribuído não contém a instrumentação de teste.
@@ -473,6 +490,8 @@ blood test librespot soloist --timeout 300
 blood test visuals/ear_tests.blood visuals/flash_tests.blood visuals/visual_tests.blood visuals/hlsl.blood visuals/d3d --timeout 300
 clang -std=c23 -O2 -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -DUNICODE -I sound/win -Wall -Wextra -Werror sound/win/tests/history.c -o out/history.exe -lole32 -lavrt -lmmdevapi -luuid
 .\out\history.exe
+clang -std=c23 -O2 -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -DUNICODE -I sound/win -Wall -Wextra -Werror sound/win/tests/tap.c -o out/tap.exe -lole32 -lavrt -lmmdevapi -luuid
+.\out\tap.exe
 clang -std=c23 -O2 -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -DUNICODE -I sound/win -Wall -Wextra -Werror sound/win/tests/wave.c -o out/wave.exe -lole32 -lmfplat -lmfreadwrite -lmfuuid -lpropsys -luuid
 .\out\wave.exe
 clang -std=c23 -Oz -DWIN32_LEAN_AND_MEAN -DCOBJMACROS -DUNICODE -Wall -Wextra -Werror app/bloodify/win/tests/artwork.c -o out/artwork.exe -lole32 -lshcore
