@@ -19,6 +19,21 @@ Também conferi os níveis a 50%, 10% e em silêncio. O [teste de captura](../so
 
 Na busca, selecionar uma música avulsa deixa de colocar todos os resultados na fila. Em oito execuções alternadas de 25 segundos com 60 resultados locais, o arquivo de estado passou de 19.108 para 1.156 bytes após o clique, antes de chegar qualquer sugestão. A mediana de ciclos por segundo durante a reprodução foi de 24,87 para 23,25 milhões. A memória privada passou de 7,28 para 7,39 MiB. Nenhuma execução ficou sem áudio por falta de dados. Esses números descrevem a busca com arquivos locais e não medem o processamento do Spotify.
 
+### CPU durante a captura do Soloist
+
+O Bloodify consultava todas as saídas de áudio e procurava os processos do Soloist a cada dois segundos. Em uma máquina com 14 saídas, essa consulta levava 23,1 ms na mediana. Conferir o volume de uma única sessão já conhecida levou 0,08 ms na mesma máquina.
+
+Quando só há uma sessão ativa, o app confere seu estado e volume a cada dois segundos e repete a busca completa a cada 30 segundos. Ele volta à busca completa se a sessão parar, se o volume mudar, se o Windows indicar erro ou se o sinal recebido vier mais alto que o esperado. Com várias sessões, preserva a verificação de todas as saídas. Ao fechar, restaura as sessões do auxiliar antes de liberar os recursos.
+
+Para medir só essa mudança, comparei duas compilações com a mesma correção de volume. Um processo de teste enviou um sinal sintético estéreo à saída 7.1 em uma sessão temporária. Outro processo, com a rotina de captura do Bloodify, leu o sinal e conferiu os níveis dos dois canais. Medi os ciclos da thread de captura do Windows por 32 segundos após o aquecimento, em quatro rodadas na ordem anterior, nova, nova, anterior.
+
+| Rotina | Milhões de ciclos/s na primeira rodada | Na segunda rodada | Média |
+|---|---:|---:|---:|
+| Busca completa a cada 2 s | 31,66 | 30,06 | 30,86 |
+| Conferência da sessão ativa | 7,80 | 7,82 | 7,81 |
+
+**A captura usou 74,7% menos ciclos** e manteve a amplitude RMS em 99,9% da referência nas quatro rodadas. O resultado mede apenas a thread de captura. O ganho no processo inteiro depende da máquina e do número de saídas de áudio. Em um teste separado com duas sessões temporárias, conferi a troca de nível, a parada e a retomada, a detecção da segunda saída e a restauração dos volumes.
+
 ## O que muda na versão 0.3.4
 
 O ganho mais perceptível foi voltar ao meio de uma faixa. O player passou a buscar a posição salva sem baixar e decodificar todos os minutos anteriores. Comparei a versão 0.3.3 com cópias instrumentadas do fork durante o desenvolvimento da 0.3.4. O instalador distribuído não contém a instrumentação de teste.

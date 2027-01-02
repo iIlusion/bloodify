@@ -34,6 +34,10 @@ struct sm_tap {
     HANDLE wake, came, cancel;
     HANDLE thread;
     IMMDeviceEnumerator *all;
+    // Owned only by the capture thread between full mixer scans.
+    IAudioSessionControl *session;
+    ISimpleAudioVolume *level;
+    uint64_t scanned;
     IAudioClient *client;
     IAudioCaptureClient *capture;
     bool surround; // the capture packets have eight channels, the ring always has two
@@ -123,8 +127,30 @@ static bool is_in(const Family *f, DWORD pid) {
     return false;
 }
 
+static void forget_session(struct sm_tap *t) {
+    LET_GO(t->level);
+    LET_GO(t->session);
+}
+
+static bool at_level(ISimpleAudioVolume *v, float wanted) {
+    float volume = -1;
+    return SUCCEEDED(v->lpVtbl->GetMasterVolume(v, &volume)) && fabsf(volume - wanted) <= wanted * 0.01f;
+}
+
+// Most of the time Soloist has one active session. Check its level every
+// two seconds as before. Rediscover all outputs immediately on a stray
+// packet, a volume change, a stopped stream or a failed query. Still do
+// a full scan every 30 seconds in case a second, quieter session appeared.
+static bool still_hushed(struct sm_tap *t, uint64_t now) {
+    if (t->stray || !t->hushed || !t->session || now - t->scanned >= 30000 * MS) return false;
+    AudioSessionState state = AudioSessionStateExpired;
+    return SUCCEEDED(t->session->lpVtbl->GetState(t->session, &state)) && state == AudioSessionStateActive &&
+           at_level(t->level, HUSH);
+}
+
 // Sets the volume of all that the process has on any output. Answers whether there is something, and all of it is so now.
 static bool set_volume(struct sm_tap *t, float volume) {
+    forget_session(t);
     IMMDeviceCollection *devices = NULL;
     UINT many = 0, found = 0, good = 0;
     if (!t->all || FAILED(t->all->lpVtbl->EnumAudioEndpoints(t->all, eRender, DEVICE_STATE_ACTIVE, &devices))) return false;
@@ -144,16 +170,19 @@ static bool set_volume(struct sm_tap *t, float volume) {
             DWORD pid = 0;
             if (SUCCEEDED(ss->lpVtbl->GetSession(ss, k, &c)) && SUCCEEDED(c->lpVtbl->QueryInterface(c, &id_control, (void **)&c2)) && SUCCEEDED(c2->lpVtbl->GetProcessId(c2, &pid)) &&
                 pid && is_in(&ours, pid) && SUCCEEDED(c->lpVtbl->QueryInterface(c, &id_volume, (void **)&v))) {
-                float is = -1;
                 found++;
-                if (SUCCEEDED(v->lpVtbl->GetMasterVolume(v, &is)) && fabsf(is - volume) <= volume * 0.01f) good++;
-                else if (SUCCEEDED(v->lpVtbl->SetMasterVolume(v, volume, NULL))) good++;
+                if (at_level(v, volume) || SUCCEEDED(v->lpVtbl->SetMasterVolume(v, volume, NULL))) good++;
+                if (found == 1 && good && volume == HUSH) {
+                    t->session = c; c = NULL;
+                    t->level = v; v = NULL;
+                }
             }
             LET_GO(v); LET_GO(c2); LET_GO(c);
         }
         LET_GO(ss); LET_GO(m); LET_GO(d);
     }
     LET_GO(devices);
+    if (found != 1) forget_session(t);
     return found && good == found;
 }
 
@@ -310,8 +339,11 @@ static DWORD WINAPI run(void *arg) {
         // rare look is for one that was made smaller.
         if (t->mute && now - looked >= (t->stray ? 5 : 2000) * MS) {
             looked = now;
-            t->stray = false;
-            t->hushed = set_volume(t, HUSH);
+            if (!still_hushed(t, now)) {
+                t->stray = false;
+                t->scanned = now;
+                t->hushed = set_volume(t, HUSH);
+            }
         }
         HANDLE news[2] = {t->wake, t->came};
         WaitForMultipleObjects(2, news, FALSE, 100);

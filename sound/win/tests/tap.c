@@ -61,8 +61,69 @@ static void mixer_changed(struct sm_tap *t, size_t stride, size_t side) {
     assert(t->stray && t->written == RING && t->ring[2 * (RING - 1)] == in[0]);
 }
 
+// A mixer that can change while the capture thread holds its two references.
+static AudioSessionState status;
+static float level;
+static HRESULT state_error, level_error;
+static unsigned releases;
+
+static HRESULT STDMETHODCALLTYPE get_state(IAudioSessionControl *s, AudioSessionState *out) {
+    (void)s;
+    *out = status;
+    return state_error;
+}
+
+static HRESULT STDMETHODCALLTYPE get_level(ISimpleAudioVolume *v, float *out) {
+    (void)v;
+    *out = level;
+    return level_error;
+}
+
+static ULONG STDMETHODCALLTYPE release_state(IAudioSessionControl *s) { (void)s; releases++; return 0; }
+static ULONG STDMETHODCALLTYPE release_level(ISimpleAudioVolume *v) { (void)v; releases++; return 0; }
+
+static void mixer_watch(void) {
+    IAudioSessionControlVtbl sc = {.GetState = get_state, .Release = release_state};
+    ISimpleAudioVolumeVtbl vc = {.GetMasterVolume = get_level, .Release = release_level};
+    IAudioSessionControl session = {&sc};
+    ISimpleAudioVolume volume = {&vc};
+    struct sm_tap t = {.scanned = 7 * MS, .session = &session, .level = &volume, .hushed = true, .mute = true};
+    status = AudioSessionStateActive;
+    level = HUSH;
+    const uint64_t next = t.scanned + 2000 * MS;
+    assert(still_hushed(&t, next));
+    assert(still_hushed(&t, t.scanned + 29999 * MS));
+    assert(!still_hushed(&t, t.scanned + 30000 * MS));
+    t.stray = true;
+    assert(!still_hushed(&t, next));
+    t.stray = false;
+    t.hushed = false;
+    assert(!still_hushed(&t, next));
+    t.hushed = true;
+    level = HUSH / 2;
+    assert(!still_hushed(&t, next));
+    level = 1;
+    assert(!still_hushed(&t, next));
+    level = HUSH;
+    state_error = AUDCLNT_E_DEVICE_INVALIDATED;
+    assert(!still_hushed(&t, next));
+    state_error = S_OK;
+    level_error = AUDCLNT_E_SERVICE_NOT_RUNNING;
+    assert(!still_hushed(&t, next));
+    level_error = S_OK;
+    status = AudioSessionStateInactive;
+    assert(!still_hushed(&t, next));
+    status = AudioSessionStateExpired;
+    assert(!still_hushed(&t, next));
+    // Closing without an enumerator still gives both references back, exactly once.
+    close_capture(&t);
+    close_capture(&t);
+    assert(releases == 2 && !t.session && !t.level && !t.hushed);
+}
+
 int main(void) {
     format();
+    mixer_watch();
     struct sm_tap *t = sm_tap_new(0, false);
     assert(t);
     for (size_t stride = 2; stride <= 8; stride *= 4) {
@@ -71,5 +132,5 @@ int main(void) {
         mixer_changed(t, stride, 1);
     }
     sm_tap_free(t);
-    puts("OK: stereo and surround capture, channel separation, ring wrap, mixer changes");
+    puts("OK: stereo and surround capture, channel separation, ring wrap, mixer changes and session lifetime");
 }
